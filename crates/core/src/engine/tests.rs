@@ -803,3 +803,228 @@ fn custom_centered_fixed_size() {
     toggle(&mut e, w, CENTERED);
     assert_eq!(e.api().get(w).rect, Rect::new(1600, 156, 1920, 1080));
 }
+
+// ---- Added from mutation-testing findings ----
+
+#[test]
+fn accessors_report_real_state() {
+    let api = FakeApi::new();
+    let w = api.add(game());
+    let mut s = Settings::default();
+    s.general.notifications = false;
+    let mut e = engine_with(api, s.clone());
+    assert_eq!(e.settings(), &s);
+    assert!(!e.is_paused());
+    assert_eq!(e.sessions().count(), 0);
+    toggle(&mut e, w, BORDERLESS);
+    assert_eq!(e.sessions().count(), 1);
+    assert_eq!(e.sessions().next().unwrap().window, w);
+}
+
+#[test]
+fn turning_a_profile_off_or_flagging_it_cancels_its_pending_apply() {
+    for change in [|p: &mut Profile| p.auto_apply = false, |p: &mut Profile| p.wont_stay = true] {
+        let mut s = Settings::default();
+        s.profiles.push(profile("game.exe", BORDERLESS, 1000));
+        let mut e = engine_with(FakeApi::new(), s);
+        let w = e.api().add(game());
+        e.window_shown(w, 0);
+        let mut s = e.settings().clone();
+        change(&mut s.profiles[0]);
+        e.set_settings(s);
+        e.tick(5000);
+        assert!(!e.is_borderless(w));
+    }
+    // An unrelated change keeps it.
+    let mut s = Settings::default();
+    s.profiles.push(profile("game.exe", BORDERLESS, 1000));
+    let mut e = engine_with(FakeApi::new(), s);
+    let w = e.api().add(game());
+    e.window_shown(w, 0);
+    let mut s = e.settings().clone();
+    s.general.notifications = false;
+    e.set_settings(s);
+    e.tick(1000);
+    assert!(e.is_borderless(w));
+}
+
+#[test]
+fn unrelated_settings_changes_leave_windows_alone() {
+    let api = FakeApi::new();
+    let w = api.add(game());
+    let mut e = engine(api);
+    toggle(&mut e, w, BORDERLESS);
+    e.run(Action::ToggleAlwaysOnTop, Some(w)); // a manual toggle the preset doesn't have
+    let mut s = e.settings().clone();
+    s.general.notifications = false;
+    s.preset_mut(FULLSCREEN).unwrap().corners = crate::settings::Corners::Small;
+    e.set_settings(s);
+    assert!(e.api().get(w).topmost(), "not re-applied, so the toggle survives");
+}
+
+#[test]
+fn switching_keeps_an_originally_topmost_window_on_top() {
+    let api = FakeApi::new();
+    let w = api.add(game());
+    api.set_topmost(w, true).unwrap();
+    let mut s = Settings::default();
+    s.presets[1].always_on_top = true;
+    let mut e = engine_with(api, s);
+    toggle(&mut e, w, FULLSCREEN);
+    toggle(&mut e, w, BORDERLESS);
+    assert!(e.api().get(w).topmost());
+    assert!(e.session(w).unwrap().topmost);
+}
+
+#[test]
+fn curtain_is_recreated_only_when_its_color_changes() {
+    let api = FakeApi::new();
+    let w = api.add(game());
+    let mut s = Settings::default();
+    let mut dark = Preset::new(PresetId(4), "Dark", SizeMode::FillWorkArea);
+    dark.black_out = true;
+    let mut grey = dark.clone();
+    grey.id = PresetId(5);
+    grey.black_out_color = 0x404040;
+    let mut also_dark = dark.clone();
+    also_dark.id = PresetId(6);
+    s.presets.extend([dark, grey, also_dark]);
+    let mut e = engine_with(api, s);
+
+    toggle(&mut e, w, PresetId(4));
+    let first = e.session(w).unwrap().curtain;
+    toggle(&mut e, w, PresetId(6));
+    assert_eq!(e.session(w).unwrap().curtain, first, "same color: same curtain");
+    toggle(&mut e, w, PresetId(5));
+    assert_ne!(e.session(w).unwrap().curtain, first);
+    assert_eq!(e.api().curtains().len(), 1, "the old one was destroyed");
+    assert_eq!(e.api().curtains()[0].rgb, 0x404040);
+}
+
+#[test]
+fn window_shown_guards() {
+    let mut s = Settings::default();
+    s.profiles.push(profile("game.exe", BORDERLESS, 0));
+    let mut e = engine_with(FakeApi::new(), s);
+    let a = e.api().add(game());
+    let b = e.api().add(game());
+
+    // Paused: nothing is scheduled.
+    e.set_paused(true);
+    e.window_shown(a, 0);
+    assert_eq!(e.next_wakeup(0), None);
+    e.set_paused(false);
+
+    // Two different windows of the same game are both scheduled.
+    e.window_shown(a, 0);
+    e.window_shown(b, 0);
+    e.tick(0);
+    assert!(e.is_borderless(a) && e.is_borderless(b));
+
+    // Already borderless: not scheduled again.
+    e.window_shown(a, 50);
+    assert_eq!(e.next_wakeup(50), Some(150), "only the watcher interval");
+}
+
+#[test]
+fn a_manual_toggle_before_the_profile_is_due_wins() {
+    let mut s = Settings::default();
+    s.profiles.push(profile("game.exe", FULLSCREEN, 1000));
+    let mut e = engine_with(FakeApi::new(), s);
+    let w = e.api().add(game());
+    e.window_shown(w, 0);
+    toggle(&mut e, w, BORDERLESS);
+    e.tick(2000);
+    assert_eq!(e.session(w).unwrap().preset.id, BORDERLESS);
+}
+
+#[test]
+fn closing_another_window_keeps_the_cursor_lock() {
+    let api = FakeApi::new();
+    let locked = api.add(game());
+    let other = api.add(game());
+    let mut e = engine(api);
+    toggle(&mut e, other, BORDERLESS);
+    e.api().set_foreground(Some(locked));
+    toggle(&mut e, locked, CENTERED);
+    let clip = e.api().clip();
+    assert!(clip.is_some());
+    e.api().close(other);
+    e.tick(100);
+    assert_eq!(e.api().clip(), clip);
+}
+
+#[test]
+fn borderless_never_touches_a_clip_it_did_not_set() {
+    let api = FakeApi::new();
+    let w = api.add(game());
+    let mut e = engine(api);
+    toggle(&mut e, w, BORDERLESS); // no cursor lock
+    let theirs = Some(Rect::new(1, 2, 3, 4)); // e.g. the game clipped its own cursor
+    e.api().clip_cursor(theirs);
+    e.tick(100);
+    e.refresh_extras();
+    assert_eq!(e.api().clip(), theirs);
+}
+
+#[test]
+fn watcher_does_not_force_topmost_on_windows_that_do_not_want_it() {
+    let api = FakeApi::new();
+    let w = api.add(game());
+    let mut e = engine(api);
+    toggle(&mut e, w, BORDERLESS);
+    e.tick(100);
+    assert!(!e.api().get(w).topmost());
+}
+
+#[test]
+fn restoring_a_minimized_borderless_window_brings_it_back() {
+    let api = FakeApi::new();
+    let w = api.add(game());
+    let before = api.get(w).rect;
+    let mut e = engine(api);
+    toggle(&mut e, w, BORDERLESS);
+    e.api().with(w, |g| g.show = ShowState::Minimized);
+    toggle(&mut e, w, BORDERLESS);
+    assert_eq!(e.api().get(w).show, ShowState::Normal);
+    assert_eq!(e.api().get(w).rect, before);
+}
+
+#[test]
+fn a_failed_move_rolls_the_styles_back() {
+    let api = FakeApi::new();
+    let mut g = game();
+    g.fail_moves = true;
+    let w = api.add(g);
+    let mut e = engine(api);
+    assert_eq!(
+        toggle(&mut e, w, BORDERLESS),
+        Outcome::Failed(Notice::AccessDenied { exe: Some("game.exe".into()) })
+    );
+    assert_eq!(e.api().get(w).style, NORMAL_STYLE, "frame put back");
+    assert_eq!(e.api().get(w).ex_style, NORMAL_EX_STYLE);
+}
+
+#[test]
+fn a_window_that_vanishes_mid_change_is_ignored() {
+    let api = FakeApi::new();
+    let mut g = game();
+    g.vanish_on_move = true;
+    let w = api.add(g);
+    let mut e = engine(api);
+    assert_eq!(toggle(&mut e, w, BORDERLESS), Outcome::Ignored);
+    assert!(!e.is_borderless(w));
+}
+
+#[test]
+fn outline_fallback_without_dwm() {
+    let api = FakeApi::new();
+    let mut g = game();
+    g.no_dwm = true;
+    let w = api.add(g.clone());
+    let client = g.client();
+    let mut e = engine(api);
+    toggle(&mut e, w, BORDERLESS);
+    // Client's sides and bottom, the window's top.
+    assert_eq!(e.api().get(w).rect, Rect::new(client.x, g.rect.y, client.w, client.bottom() - g.rect.y));
+}

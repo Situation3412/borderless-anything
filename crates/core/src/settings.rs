@@ -651,6 +651,7 @@ mod tests {
         assert!("Ctrl+Hyper+F".parse::<Hotkey>().is_err());
         assert!("Ctrl+Alt+Banana".parse::<Hotkey>().is_err());
         assert!("".parse::<Hotkey>().is_err());
+        assert_eq!("Ctrl+Nope".parse::<Hotkey>().unwrap_err().to_string(), "invalid hotkey: Ctrl+Nope");
     }
 
     #[test]

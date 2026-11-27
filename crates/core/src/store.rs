@@ -45,3 +45,33 @@ pub fn save<'a>(path: &Path, sessions: impl IntoIterator<Item = &'a Session>) ->
     fs::write(&tmp, json)?;
     fs::rename(&tmp, path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_versions_and_bad_files_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        assert!(load(&path).is_empty(), "missing");
+        // A real session saved by this version loads; the same data under an
+        // unknown version doesn't.
+        let api = crate::platform::fake::FakeApi::new();
+        let w = api.add(crate::platform::fake::FakeWindow::captioned(
+            "g.exe",
+            crate::geom::Rect::new(0, 0, 640, 480),
+        ));
+        let mut e = crate::Engine::new(api, crate::Settings::default(), Some(path.clone()));
+        e.run(crate::Action::TogglePreset { preset: crate::settings::PresetId(1) }, Some(w));
+        assert_eq!(load(&path).len(), 1);
+        let text = fs::read_to_string(&path).unwrap().replace("\"version\": 2", "\"version\": 99");
+        fs::write(&path, text).unwrap();
+        assert!(load(&path).is_empty());
+        fs::write(&path, "nonsense").unwrap();
+        assert!(load(&path).is_empty());
+        save(&path, []).unwrap();
+        assert!(load(&path).is_empty());
+        assert!(fs::read_to_string(&path).unwrap().contains("\"version\": 2"));
+    }
+}

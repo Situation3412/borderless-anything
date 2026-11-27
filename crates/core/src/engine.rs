@@ -470,10 +470,7 @@ impl<A: WindowApi> Engine<A> {
             {
                 self.api.destroy_curtain(c);
             }
-            if self.clipped == Some(w) {
-                self.clipped = None;
-                self.api.clip_cursor(None);
-            }
+            // (A cursor clip on it is released by refresh_extras below.)
             changed = true;
         }
 
@@ -481,7 +478,8 @@ impl<A: WindowApi> Engine<A> {
         let (due, later): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|p| p.due_ms <= now_ms);
         self.pending = later;
         for p in due {
-            if self.paused || !self.api.is_window(p.window) || self.sessions.contains_key(&p.window) {
+            // (Pausing clears pending applies; apply_new ignores closed windows.)
+            if self.sessions.contains_key(&p.window) {
                 continue;
             }
             if let Some(preset) = self.settings.preset(p.preset).cloned()

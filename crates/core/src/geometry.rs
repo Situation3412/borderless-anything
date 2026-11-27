@@ -142,6 +142,14 @@ mod tests {
     }
 
     #[test]
+    fn mapping_with_vertical_offsets() {
+        let top = Monitor { bounds: Rect::new(0, -1080, 1920, 1080), work: Rect::new(0, -1080, 1920, 1040) };
+        let low = Monitor { bounds: Rect::new(0, 200, 1920, 1080), work: Rect::new(0, 200, 1920, 1040) };
+        let r = Rect::new(100, -980, 800, 600);
+        assert_eq!(map_to_monitor(r, top, low), Rect::new(100, 300, 800, 600));
+    }
+
+    #[test]
     fn next_monitor_order() {
         let left = Monitor { bounds: Rect::new(-1920, 0, 1920, 1080), work: Rect::new(-1920, 0, 1920, 1040) };
         let all = [SIDE, ULTRA, left];

@@ -113,11 +113,8 @@ pub fn parse_hex(s: &str) -> Option<u32> {
     let s = s.trim().trim_start_matches('#');
     match s.len() {
         6 => u32::from_str_radix(s, 16).ok(),
-        3 => {
-            let v = u32::from_str_radix(s, 16).ok()?;
-            let (r, g, b) = ((v >> 8) & 0xF, (v >> 4) & 0xF, v & 0xF);
-            Some((r * 0x11) << 16 | (g * 0x11) << 8 | (b * 0x11))
-        }
+        // "#RGB" means "#RRGGBB".
+        3 => u32::from_str_radix(&s.chars().flat_map(|c| [c, c]).collect::<String>(), 16).ok(),
         _ => None,
     }
 }
@@ -289,6 +286,7 @@ mod tests {
         assert_eq!(parse_hex("#0078d4"), Some(0x0078D4));
         assert_eq!(parse_hex(" 0078D4 "), Some(0x0078D4));
         assert_eq!(parse_hex("#fa0"), Some(0xFFAA00));
+        assert_eq!(parse_hex("#123"), Some(0x112233));
         assert_eq!(parse_hex("#12"), None);
         assert_eq!(parse_hex("#GGGGGG"), None);
         assert_eq!(parse_hex("#XYZ"), None);
@@ -314,6 +312,17 @@ mod tests {
         saved.size = SizeMode::FillWorkArea;
         let (_, _, _, h) = preview(&saved, ULTRA).unwrap();
         assert!((h - 1392.0 / 1440.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn previews_on_a_monitor_away_from_the_origin() {
+        let side =
+            Monitor { bounds: Rect::new(5120, 100, 1920, 1080), work: Rect::new(5120, 100, 1920, 1040) };
+        let s = Settings::default();
+        assert_eq!(preview(&s.presets[1], side), Some((0.0, 0.0, 1.0, 1.0)));
+        let mut saved = s.presets[0].clone();
+        saved.size = SizeMode::SavedRect { rect: Some(Rect::new(5120 + 960, 100 + 540, 480, 270)) };
+        assert_eq!(preview(&saved, side), Some((0.5, 0.5, 0.25, 0.25)));
     }
 
     #[test]

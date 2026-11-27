@@ -42,6 +42,12 @@ pub struct FakeWindow {
     pub access_denied: bool,
     pub corner: CornerPreference,
     pub border: BorderColor,
+    /// Moving fails (after the style change succeeded).
+    pub fail_moves: bool,
+    /// The window closes the moment it's moved.
+    pub vanish_on_move: bool,
+    /// DWM can't report the visible outline.
+    pub no_dwm: bool,
 }
 
 impl FakeWindow {
@@ -66,6 +72,9 @@ impl FakeWindow {
             access_denied: false,
             corner: CornerPreference::Default,
             border: BorderColor::Default,
+            fail_moves: false,
+            vanish_on_move: false,
+            no_dwm: false,
         }
     }
 
@@ -234,10 +243,17 @@ impl WindowApi for FakeApi {
     }
 
     fn visible_bounds(&self, w: WindowId) -> Option<Rect> {
-        self.read(w, |w| w.visible_outline()).ok()
+        self.read(w, |w| (!w.no_dwm).then(|| w.visible_outline())).ok().flatten()
     }
 
     fn move_window(&self, w: WindowId, r: Rect) -> ApiResult<()> {
+        if self.read(w, |x| x.vanish_on_move)? {
+            self.close(w);
+            return Err(ApiError::Gone);
+        }
+        if self.read(w, |x| x.fail_moves)? {
+            return Err(ApiError::Other("move failed".into()));
+        }
         self.write(w, |w| w.rect = r)
     }
 

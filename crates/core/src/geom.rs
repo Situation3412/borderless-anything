@@ -27,3 +27,18 @@ impl Rect {
         self.w <= 0 || self.h <= 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edges_and_emptiness() {
+        let r = Rect::new(10, 20, 300, 400);
+        assert_eq!((r.right(), r.bottom()), (310, 420));
+        assert!(!r.is_empty());
+        assert!(Rect::new(0, 0, 0, 5).is_empty());
+        assert!(Rect::new(0, 0, 5, 0).is_empty());
+        assert!(Rect::new(0, 0, -1, 5).is_empty());
+    }
+}
