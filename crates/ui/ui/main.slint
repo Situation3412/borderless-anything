@@ -1,0 +1,153 @@
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Bridge } from "bridge.slint";
+import { NavItem, Muted } from "components.slint";
+import { GeneralPage, PresetsPage, HotkeysPage, BehaviorPage, AppsPage, AboutPage } from "pages.slint";
+
+export { Bridge, PresetRow, BindingRow, ProfileRow, WindowChoice } from "bridge.slint";
+
+export struct TrayWindow {
+    title: string,
+}
+
+// The notification-area icon. Left-click opens Settings.
+export component Tray inherits SystemTrayIcon {
+    in property <[TrayWindow]> windows;
+    in property <bool> paused;
+    callback open-settings();
+    callback restore(int);
+    callback restore-all();
+    callback toggle-pause();
+    callback quit();
+
+    icon: @image-url("icons/tray.svg");
+    tooltip: root.paused ? "Borderless (paused)"
+        : root.windows.length == 0 ? "Borderless"
+        : "Borderless: " + root.windows.length + (root.windows.length == 1 ? " window" : " windows");
+    clicked => { root.open-settings(); }
+
+    Menu {
+        MenuItem {
+            title: "Borderless";
+            enabled: false;
+        }
+        MenuSeparator { }
+        Menu {
+            title: root.windows.length == 0 ? "No borderless windows" : "Borderless windows (click to restore)";
+            for w[i] in root.windows: MenuItem {
+                title: w.title;
+                activated => { root.restore(i); }
+            }
+        }
+        MenuItem {
+            title: "Restore all";
+            enabled: root.windows.length > 0;
+            activated => { root.restore-all(); }
+        }
+        MenuItem {
+            title: root.paused ? "Resume" : "Pause";
+            activated => { root.toggle-pause(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Settings…";
+            activated => { root.open-settings(); }
+        }
+        MenuItem {
+            title: "Exit";
+            activated => { root.quit(); }
+        }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    in-out property <int> page: 0;
+
+    title: "Borderless settings";
+    icon: @image-url("icons/tray.svg");
+    preferred-width: 1000px;
+    preferred-height: 720px;
+    min-width: 760px;
+    min-height: 480px;
+    background: Palette.background;
+
+    HorizontalLayout {
+        VerticalLayout {
+            width: 240px;
+            padding: 8px;
+            padding-top: 16px;
+            spacing: 2px;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-bottom: 12px;
+                spacing: 10px;
+                Image {
+                    source: @image-url("icons/tray.svg");
+                    width: 22px;
+                    height: 22px;
+                }
+                Text {
+                    text: "Borderless";
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    color: Palette.foreground;
+                }
+            }
+            NavItem {
+                text: "General";
+                icon: @image-url("icons/general.svg");
+                selected: root.page == 0;
+                clicked => { root.page = 0; }
+            }
+            NavItem {
+                text: "Presets";
+                icon: @image-url("icons/presets.svg");
+                selected: root.page == 1;
+                clicked => { root.page = 1; }
+            }
+            NavItem {
+                text: "Hotkeys";
+                icon: @image-url("icons/hotkeys.svg");
+                selected: root.page == 2;
+                clicked => { root.page = 2; }
+            }
+            NavItem {
+                text: "Behavior";
+                icon: @image-url("icons/behavior.svg");
+                selected: root.page == 3;
+                clicked => { root.page = 3; }
+            }
+            NavItem {
+                text: "Apps";
+                icon: @image-url("icons/apps.svg");
+                selected: root.page == 4;
+                clicked => { root.page = 4; }
+            }
+            Rectangle { }
+            if Bridge.status != "": Muted {
+                text: Bridge.status;
+            }
+            NavItem {
+                text: "About";
+                icon: @image-url("icons/about.svg");
+                selected: root.page == 5;
+                clicked => { root.page = 5; }
+            }
+        }
+        ScrollView {
+            HorizontalLayout {
+                alignment: start;
+                VerticalLayout {
+                    alignment: start;
+                    max-width: 1060px;
+                    horizontal-stretch: 1;
+                    if root.page == 0: GeneralPage { }
+                    if root.page == 1: PresetsPage { }
+                    if root.page == 2: HotkeysPage { }
+                    if root.page == 3: BehaviorPage { }
+                    if root.page == 4: AppsPage { }
+                    if root.page == 5: AboutPage { }
+                }
+            }
+        }
+    }
+}

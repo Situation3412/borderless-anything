@@ -1,0 +1,19 @@
+[package]
+name = "borderless-ui"
+version.workspace = true
+edition.workspace = true
+
+# The settings window and tray menu (Slint), plus the logic that turns
+# settings into what the UI shows and UI edits back into settings. It builds
+# and is tested on Linux with Slint's headless testing backend.
+
+[dependencies]
+borderless-core = { path = "../core" }
+slint = "1.19"
+tracing.workspace = true
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"

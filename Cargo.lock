@@ -572,6 +572,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "borderless-ui"
+version = "0.1.0"
+dependencies = [
+ "borderless-core",
+ "i-slint-backend-testing",
+ "slint",
+ "slint-build",
+ "tracing",
+]
+
+[[package]]
 name = "borsh"
 version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

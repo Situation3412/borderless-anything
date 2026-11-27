@@ -1,0 +1,245 @@
+// Reusable building blocks in the Windows 11 Settings style: section
+// headers, cards with one setting per row, navigation items, a key-capture
+// field, an info bar and a little monitor preview.
+
+import { Palette, LineEdit } from "std-widgets.slint";
+
+export global Theme {
+    out property <length> radius: 6px;
+    out property <color> subtle-fill: #80808014;
+    out property <color> hover-fill: #80808022;
+    out property <color> selected-fill: #8080802e;
+    out property <color> danger: #c42b1c;
+    out property <color> caution: #9d5d00;
+}
+
+export component PageTitle inherits Text {
+    font-size: 28px;
+    font-weight: 600;
+    color: Palette.foreground;
+}
+
+export component SectionHeader inherits Text {
+    font-size: 14px;
+    font-weight: 600;
+    color: Palette.foreground;
+}
+
+export component Muted inherits Text {
+    font-size: 12px;
+    color: Palette.foreground;
+    opacity: 0.72;
+    wrap: word-wrap;
+}
+
+// A rounded panel holding setting rows.
+export component Card inherits Rectangle {
+    background: Palette.alternate-background;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Palette.border;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        @children
+    }
+}
+
+// Title (+ optional description) on the left, the control on the right.
+export component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description;
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Palette.foreground;
+            wrap: word-wrap;
+        }
+        if root.description != "": Muted {
+            text: root.description;
+        }
+    }
+    @children
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 4px;
+    background: root.selected ? Theme.selected-fill : touch.has-hover ? Theme.hover-fill : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    if root.selected: Rectangle {
+        x: 0;
+        width: 3px;
+        height: 16px;
+        y: (root.height - self.height) / 2;
+        border-radius: 1.5px;
+        background: Palette.accent-background;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 18px;
+                height: 18px;
+                colorize: Palette.foreground;
+            }
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+    }
+}
+
+// Click, then press a key combination. Esc cancels, Backspace clears.
+export component HotkeyBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> problem;
+    out property <bool> capturing: fs.has-focus;
+    callback captured(string, bool, bool, bool, bool);
+    callback cleared();
+    callback capture-changed(bool);
+
+    min-width: 190px;
+    height: 32px;
+    border-radius: 4px;
+    border-width: root.capturing ? 2px : 1px;
+    border-color: root.capturing ? Palette.accent-background : root.problem ? Theme.danger : Palette.border;
+    background: Palette.control-background;
+    accessible-role: button;
+    accessible-label: "Hotkey";
+    accessible-value: root.text;
+    accessible-action-default => { fs.focus(); }
+
+    TouchArea {
+        clicked => { fs.focus(); }
+    }
+    fs := FocusScope {
+        focus-gained => { root.capture-changed(true); }
+        focus-lost => { root.capture-changed(false); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                self.clear-focus();
+                return accept;
+            }
+            if (event.text == Key.Backspace) {
+                root.cleared();
+                self.clear-focus();
+                return accept;
+            }
+            if (event.text == Key.Shift || event.text == Key.ShiftR || event.text == Key.Control
+                || event.text == Key.ControlR || event.text == Key.Alt || event.text == Key.AltGr
+                || event.text == Key.Meta || event.text == Key.MetaR) {
+                return accept;
+            }
+            root.captured(event.text, event.modifiers.control, event.modifiers.alt,
+                event.modifiers.shift, event.modifiers.meta);
+            self.clear-focus();
+            accept
+        }
+    }
+    Text {
+        text: root.capturing ? "Press a key combination…" : root.text == "" ? "Not set" : root.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: Palette.foreground;
+        opacity: root.capturing || root.text == "" ? 0.7 : 1;
+    }
+}
+
+export component InfoBar inherits Rectangle {
+    in property <string> text;
+    in property <bool> warning;
+    background: root.warning ? #fff4ce : #e5f1fb;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.warning ? #f0d68a : #b6d7f2;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        Text {
+            text: root.warning ? "⚠" : "ⓘ";
+            color: root.warning ? Theme.caution : #005a9e;
+            vertical-alignment: center;
+            font-size: 16px;
+        }
+        Text {
+            text: root.text;
+            color: #1b1b1b;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        @children
+    }
+}
+
+// "#RRGGBB" text field with a swatch.
+export component ColorField inherits HorizontalLayout {
+    in property <string> hex;
+    in property <color> swatch;
+    in property <string> label;
+    callback changed(string);
+    spacing: 8px;
+    alignment: end;
+    Rectangle {
+        width: 24px;
+        height: 24px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Palette.border;
+        background: root.swatch;
+    }
+    LineEdit {
+        width: 110px;
+        text: root.hex;
+        placeholder-text: "#000000";
+        accessible-label: root.label;
+        edited(t) => { root.changed(t); }
+    }
+}
+
+// A monitor outline with the window's rectangle drawn inside it.
+export component MonitorPreview inherits Rectangle {
+    in property <float> aspect: 1.7778;
+    in property <float> rx;
+    in property <float> ry;
+    in property <float> rw;
+    in property <float> rh;
+    width: 220px;
+    height: self.width / root.aspect;
+    border-width: 2px;
+    border-radius: 4px;
+    border-color: Palette.border;
+    background: Theme.subtle-fill;
+    accessible-role: image;
+    accessible-label: "Preview";
+    Rectangle {
+        x: root.width * root.rx;
+        y: root.height * root.ry;
+        width: max(2px, root.width * root.rw);
+        height: max(2px, root.height * root.rh);
+        background: Palette.accent-background;
+        border-radius: 2px;
+    }
+}

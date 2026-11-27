@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/app"]
-# Only the core builds on Linux; the app is Windows-only (build it with cargo xwin).
-default-members = ["crates/core"]
+members = ["crates/core", "crates/ui", "crates/app"]
+# Core and UI build (and are tested) on Linux; the app is Windows-only (scripts/win.sh).
+default-members = ["crates/core", "crates/ui"]
 
 [workspace.package]
 version = "0.1.0"

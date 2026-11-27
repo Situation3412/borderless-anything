@@ -1,0 +1,123 @@
+// Data and callbacks shared between the settings window and Rust.
+// Rust fills the models; every edit comes back through a callback.
+
+export struct PresetRow {
+    id: int,
+    name: string,
+    // 0 keep outline, 1 keep game size, 2 fill monitor, 3 fill work area, 4 centered, 5 saved spot
+    size: int,
+    centered-aspect: bool,
+    fixed-w: int,
+    fixed-h: int,
+    aspect-w: int,
+    aspect-h: int,
+    within-work: bool,
+    // 0 rounded, 1 small, 2 square
+    corners: int,
+    // 0 match Windows, 1 hidden, 2 custom color
+    border: int,
+    border-color: string,
+    border-swatch: color,
+    strip-edges: bool,
+    topmost: bool,
+    lock-cursor: bool,
+    black-out: bool,
+    black-out-color: string,
+    black-out-swatch: color,
+    hotkeys: string,
+    saved-spot: string,
+    preview-shown: bool,
+    px: float,
+    py: float,
+    pw: float,
+    ph: float,
+    delete-warning: string,
+}
+
+export struct BindingRow {
+    hotkey: string,
+    action: int,
+    problem: string,
+}
+
+export struct ProfileRow {
+    id: int,
+    name: string,
+    exe: string,
+    preset: int,
+    auto-apply: bool,
+    delay-s: int,
+    class-contains: string,
+    title-contains: string,
+    wont-stay: bool,
+}
+
+export struct WindowChoice {
+    exe: string,
+    title: string,
+}
+
+export global Bridge {
+    in property <string> version;
+    in property <bool> elevated;
+    in property <float> monitor-aspect: 1.7778;
+
+    in-out property <bool> start-with-windows;
+    in-out property <bool> run-as-admin;
+    in-out property <bool> notifications;
+    in-out property <bool> restore-on-exit;
+    in-out property <bool> welcomed: true;
+    in property <string> startup-status;
+
+    in-out property <bool> watch;
+    in-out property <int> interval-ms: 100;
+    in-out property <int> give-up-count: 3;
+    in-out property <int> give-up-seconds: 3;
+    in-out property <bool> ignore-maximized;
+    in property <[string]> excluded;
+
+    in property <[PresetRow]> presets;
+    in property <[string]> preset-names;
+    in property <[BindingRow]> bindings;
+    in property <[string]> action-names;
+    in property <[ProfileRow]> profiles;
+    in property <[WindowChoice]> running-windows;
+    in property <[string]> running-window-labels;
+    in property <string> diag-status;
+    in property <string> status;
+
+    callback general-changed();
+    callback behavior-changed();
+    callback dismiss-welcome();
+    callback add-excluded(string);
+    callback remove-excluded(int);
+
+    callback preset-bool(int, string, bool);
+    callback preset-int(int, string, int);
+    callback preset-text(int, string, string);
+    callback add-preset();
+    callback duplicate-preset(int);
+    callback delete-preset(int);
+    callback confirm-delete-preset(int);
+    callback cancel-delete-preset(int);
+    callback capture-spot(int);
+
+    callback add-binding();
+    callback set-binding-hotkey(int, string, bool, bool, bool, bool);
+    callback set-binding-action(int, int);
+    callback delete-binding(int);
+    callback capture-changed(bool);
+
+    callback refresh-windows();
+    callback add-profile-from-window(int);
+    callback add-profile-exe(string);
+    callback profile-bool(int, string, bool);
+    callback profile-int(int, string, int);
+    callback profile-text(int, string, string);
+    callback delete-profile(int);
+
+    callback restart-as-admin();
+    callback open-settings-folder();
+    callback open-logs-folder();
+    callback record-diag();
+}
