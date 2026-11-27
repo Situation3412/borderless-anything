@@ -9,6 +9,7 @@ pub use generated::*;
 
 pub mod controller;
 pub mod keys;
+pub mod messages;
 pub mod rows;
 
 pub use controller::{Host, Page, Request, RunningWindow, SettingsUi, UiInfo};

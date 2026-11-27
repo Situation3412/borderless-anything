@@ -4,6 +4,7 @@
 //! trait (think of it as a C# interface). The real Win32 implementation only
 //! compiles on Windows; an in-memory fake lets the logic be unit-tested on Linux.
 
+pub mod command;
 pub mod diag;
 pub mod engine;
 pub mod geom;
