@@ -1,0 +1,19 @@
+[package]
+name = "borderless-core"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# Exposes the in-memory fake WindowApi outside this crate's own tests.
+fake = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
