@@ -15,8 +15,7 @@ impl Drop for Instance {
 
 /// `None` if another instance already holds the mutex.
 pub fn acquire() -> Option<Instance> {
-    let handle =
-        unsafe { CreateMutexW(None, true, w!("Local\\Borderless.SingleInstance")) }.ok()?;
+    let handle = unsafe { CreateMutexW(None, true, w!("Local\\Borderless.SingleInstance")) }.ok()?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         let _ = unsafe { CloseHandle(handle) };
         return None;

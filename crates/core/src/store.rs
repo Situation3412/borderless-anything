@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::session::Session;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct StateFile {
@@ -24,10 +24,7 @@ pub fn load(path: &Path) -> Vec<Session> {
     match serde_json::from_str::<StateFile>(&text) {
         Ok(f) if f.version == VERSION => f.sessions,
         Ok(f) => {
-            tracing::warn!(
-                version = f.version,
-                "ignoring state file with unknown version"
-            );
+            tracing::warn!(version = f.version, "ignoring state file with unknown version");
             Vec::new()
         }
         Err(e) => {
@@ -42,10 +39,7 @@ pub fn save<'a>(path: &Path, sessions: impl IntoIterator<Item = &'a Session>) ->
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let file = StateFile {
-        version: VERSION,
-        sessions: sessions.into_iter().cloned().collect(),
-    };
+    let file = StateFile { version: VERSION, sessions: sessions.into_iter().cloned().collect() };
     let json = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json)?;

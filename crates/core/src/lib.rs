@@ -4,13 +4,18 @@
 //! trait (think of it as a C# interface). The real Win32 implementation only
 //! compiles on Windows; an in-memory fake lets the logic be unit-tested on Linux.
 
+pub mod diag;
 pub mod engine;
 pub mod geom;
+pub mod geometry;
 pub mod platform;
 pub mod session;
+pub mod settings;
+pub mod startup;
 pub mod store;
 pub mod styler;
 
-pub use engine::{Engine, EngineConfig, Notice, ToggleOutcome};
+pub use engine::{Engine, Notice, Outcome, SessionSummary, WindowInfo};
 pub use geom::Rect;
 pub use platform::{ApiError, WindowApi, WindowId};
+pub use settings::{Action, Settings};

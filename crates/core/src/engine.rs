@@ -1,36 +1,17 @@
-//! Owns the borderless sessions and implements the toggle, the watcher tick,
-//! give-up and persistence. Time is passed in (milliseconds) so tests can
-//! control it.
+//! Owns the borderless sessions and implements every action, the watcher
+//! tick, give-up, profiles, extras (always on top, cursor lock, black-out)
+//! and persistence. Time is passed in (milliseconds) so tests can control it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::geom::Rect;
+use crate::geometry::{self, Monitor};
 use crate::platform::{ApiError, ShowState, WindowApi, WindowId, style};
 use crate::session::Session;
+use crate::settings::{Action, Preset, PresetId, ProfileId, Settings, SizeMode};
 use crate::store;
-use crate::styler::{self, StyleOptions};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EngineConfig {
-    pub style: StyleOptions,
-    /// Re-strip the frame if a game puts it back.
-    pub watch: bool,
-    /// More than this many returns within `give_up_window_ms` means the game
-    /// is fighting back: restore it instead.
-    pub give_up_count: usize,
-    pub give_up_window_ms: u64,
-}
-
-impl Default for EngineConfig {
-    fn default() -> Self {
-        Self {
-            style: StyleOptions::default(),
-            watch: true,
-            give_up_count: 3,
-            give_up_window_ms: 3000,
-        }
-    }
-}
+use crate::styler;
 
 /// Something the user should hear about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,30 +19,69 @@ pub enum Notice {
     /// We couldn't change the window, most likely because it runs elevated.
     AccessDenied { exe: Option<String> },
     /// The game kept re-adding its title bar, so we put it back to normal.
-    WontStayBorderless { exe: Option<String> },
+    WontStayBorderless { exe: Option<String>, profile: Option<ProfileId> },
+}
+
+/// What a window looks like, for creating an app profile from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub exe: String,
+    pub class: Option<String>,
+    pub title: Option<String>,
+    /// The preset it currently uses, if it's borderless.
+    pub preset: Option<PresetId>,
+    /// Its current outline (for presets that use a saved spot).
+    pub rect: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToggleOutcome {
-    MadeBorderless,
+pub enum Outcome {
+    Applied,
+    /// Switched an already-borderless window to a different preset.
+    Switched,
     Restored,
-    /// Nothing to do: already borderless on its own, minimized/maximized, or gone.
+    /// The action ran (restore all, pause, always on top, ...).
+    Done,
+    /// Nothing to do: excluded, already borderless on its own, minimized,
+    /// maximized, gone, unknown preset, ...
     Ignored,
     Failed(Notice),
+    /// "Save the active window as an app profile": the caller owns the settings.
+    SaveProfile(WindowInfo),
+}
+
+/// A short description of a borderless window, for the tray menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub window: WindowId,
+    pub title: String,
+    pub preset: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pending {
+    window: WindowId,
+    profile: ProfileId,
+    preset: PresetId,
+    due_ms: u64,
 }
 
 pub struct Engine<A: WindowApi> {
     api: A,
-    config: EngineConfig,
+    settings: Settings,
     sessions: BTreeMap<WindowId, Session>,
     state_path: Option<PathBuf>,
+    paused: bool,
+    pending: Vec<Pending>,
+    /// The window we've confined the cursor to.
+    clipped: Option<WindowId>,
 }
 
 impl<A: WindowApi> Engine<A> {
     /// Create the engine and pick back up any windows still borderless from a
     /// previous run (skipping ones that closed or whose HWND now belongs to a
     /// different program).
-    pub fn new(api: A, config: EngineConfig, state_path: Option<PathBuf>) -> Self {
+    pub fn new(api: A, settings: Settings, state_path: Option<PathBuf>) -> Self {
         let mut sessions = BTreeMap::new();
         if let Some(path) = &state_path {
             for s in store::load(path) {
@@ -70,13 +90,10 @@ impl<A: WindowApi> Engine<A> {
                 }
             }
         }
-        let engine = Self {
-            api,
-            config,
-            sessions,
-            state_path,
-        };
+        let mut engine =
+            Self { api, settings, sessions, state_path, paused: false, pending: Vec::new(), clipped: None };
         engine.persist();
+        engine.refresh_extras();
         engine
     }
 
@@ -84,70 +101,182 @@ impl<A: WindowApi> Engine<A> {
         &self.api
     }
 
-    pub fn config(&self) -> &EngineConfig {
-        &self.config
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
-    pub fn set_config(&mut self, config: EngineConfig) {
-        self.config = config;
+    pub fn is_paused(&self) -> bool {
+        self.paused
     }
 
     pub fn sessions(&self) -> impl Iterator<Item = &Session> {
         self.sessions.values()
     }
 
+    pub fn session(&self, w: WindowId) -> Option<&Session> {
+        self.sessions.get(&w)
+    }
+
     pub fn is_borderless(&self, w: WindowId) -> bool {
         self.sessions.contains_key(&w)
     }
 
-    /// The hotkey action. Keyed on whether *we* changed this window, not on its
-    /// current style, so windows that were already borderless are never given
-    /// a frame.
-    pub fn toggle(&mut self, w: WindowId) -> ToggleOutcome {
-        if self.sessions.contains_key(&w) {
-            return if self.restore(w) {
-                ToggleOutcome::Restored
-            } else {
-                ToggleOutcome::Ignored
-            };
+    pub fn summaries(&self) -> Vec<SessionSummary> {
+        self.sessions
+            .values()
+            .map(|s| SessionSummary {
+                window: s.window,
+                title: self
+                    .api
+                    .title(s.window)
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| s.exe.clone())
+                    .unwrap_or_else(|| s.window.to_string()),
+                preset: s.preset.name.clone(),
+            })
+            .collect()
+    }
+
+    /// New settings from the UI. Borderless windows whose preset was edited
+    /// pick up the change straight away.
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+        self.pending.retain(|p| {
+            self.settings.profiles.iter().any(|x| x.id == p.profile && x.auto_apply && !x.wont_stay)
+        });
+        let edited: Vec<(WindowId, Preset)> = self
+            .sessions
+            .values()
+            .filter_map(|s| match self.settings.preset(s.preset.id) {
+                Some(p) if *p != s.preset => Some((s.window, p.clone())),
+                _ => None,
+            })
+            .collect();
+        for (w, preset) in edited {
+            self.switch(w, preset);
         }
-        match self.api.style(w) {
-            Ok(s) if s & style::WS_CAPTION != 0 => self.make_borderless(w),
-            _ => ToggleOutcome::Ignored,
+        self.refresh_extras();
+    }
+
+    /// Run a hotkey/tray action. `target` is the foreground window for actions
+    /// that need one.
+    pub fn run(&mut self, action: Action, target: Option<WindowId>) -> Outcome {
+        match action {
+            Action::RestoreAll => {
+                self.restore_all();
+                return Outcome::Done;
+            }
+            Action::Pause => {
+                self.set_paused(!self.paused);
+                return Outcome::Done;
+            }
+            _ => {}
+        }
+        let Some(w) = target.filter(|w| self.api.is_window(*w)) else {
+            return Outcome::Ignored;
+        };
+        match action {
+            Action::TogglePreset { preset } => self.toggle_preset(w, preset, None),
+            Action::ToggleAlwaysOnTop => self.toggle_topmost(w),
+            Action::NextMonitor => self.next_monitor(w),
+            Action::ToggleCursorLock => self.toggle_cursor_lock(w),
+            Action::SaveActiveAsProfile => self.window_info(w).map_or(Outcome::Ignored, Outcome::SaveProfile),
+            Action::RestoreAll | Action::Pause => unreachable!("handled above"),
         }
     }
 
-    fn make_borderless(&mut self, w: WindowId) -> ToggleOutcome {
-        if self.api.show_state(w) != ShowState::Normal {
-            return ToggleOutcome::Ignored;
-        }
-        let exe = self.api.process_name(w);
-        let (original, footprint) = match styler::snapshot(&self.api, w)
-            .and_then(|o| Ok((o, styler::keep_outline_footprint(&self.api, w)?)))
-        {
-            Ok(v) => v,
-            Err(_) => return ToggleOutcome::Ignored,
+    /// Apply `preset`; the same preset again restores; a different preset
+    /// switches. Keyed on whether *we* changed this window, so windows that
+    /// were already borderless on their own are never given a frame.
+    pub fn toggle_preset(&mut self, w: WindowId, preset: PresetId, profile: Option<ProfileId>) -> Outcome {
+        let Some(p) = self.settings.preset(preset).cloned() else {
+            return Outcome::Ignored;
         };
+        match self.sessions.get(&w) {
+            Some(s) if s.preset.id == preset => {
+                self.restore(w);
+                Outcome::Restored
+            }
+            Some(_) => {
+                self.switch(w, p);
+                Outcome::Switched
+            }
+            None => self.apply_new(w, p, profile),
+        }
+    }
+
+    fn apply_new(&mut self, w: WindowId, preset: Preset, profile: Option<ProfileId>) -> Outcome {
+        let exe = self.api.process_name(w);
+        if self.settings.behavior.is_excluded(exe.as_deref()) {
+            return Outcome::Ignored;
+        }
+        match self.api.style(w) {
+            Ok(s) if s & style::WS_CAPTION != 0 => {}
+            _ => return Outcome::Ignored,
+        }
+        match self.api.show_state(w) {
+            ShowState::Normal => {}
+            ShowState::Maximized if !self.settings.behavior.ignore_maximized => {
+                self.api.restore_show_state(w);
+            }
+            _ => return Outcome::Ignored,
+        }
+        let Ok(original) = styler::snapshot(&self.api, w) else {
+            return Outcome::Ignored;
+        };
+        let monitor = self.monitor_for(w, original.outline);
+        let footprint = geometry::resolve(&preset.size, original.measured(), monitor);
         let session = Session {
             window: w,
             exe: exe.clone(),
             original,
+            topmost: preset.always_on_top || original.topmost,
+            lock_cursor: preset.lock_cursor,
+            preset,
+            profile,
             footprint,
             reapplied: Default::default(),
+            curtain: None,
+            curtain_shown_at: None,
         };
 
-        if let Err(e) = styler::apply(&self.api, &session, self.config.style) {
+        if let Err(e) = styler::apply(&self.api, &session) {
             styler::rollback_styles(&self.api, &session);
             tracing::warn!(window = %w, ?exe, error = %e, "couldn't make window borderless");
             return match e {
-                ApiError::Gone => ToggleOutcome::Ignored,
-                _ => ToggleOutcome::Failed(Notice::AccessDenied { exe }),
+                ApiError::Gone => Outcome::Ignored,
+                _ => Outcome::Failed(Notice::AccessDenied { exe }),
             };
         }
-        tracing::info!(window = %w, ?exe, "made borderless");
+        tracing::info!(window = %w, ?exe, preset = %session.preset.name, "made borderless");
         self.sessions.insert(w, session);
         self.persist();
-        ToggleOutcome::MadeBorderless
+        self.refresh_extras();
+        Outcome::Applied
+    }
+
+    /// Re-apply an already-borderless window with a different (or edited) preset.
+    fn switch(&mut self, w: WindowId, preset: Preset) {
+        let Some(s) = self.sessions.get(&w) else {
+            return;
+        };
+        let monitor = self.monitor_for(w, s.footprint);
+        let s = self.sessions.get_mut(&w).expect("checked above");
+        s.footprint = geometry::resolve(&preset.size, s.original.measured(), monitor);
+        s.topmost = preset.always_on_top || s.original.topmost;
+        s.lock_cursor = preset.lock_cursor;
+        if !preset.black_out || preset.black_out_color != s.preset.black_out_color {
+            if let Some(c) = s.curtain.take() {
+                self.api.destroy_curtain(c);
+            }
+            s.curtain_shown_at = None;
+        }
+        s.preset = preset;
+        if let Err(e) = styler::apply(&self.api, s) {
+            tracing::warn!(window = %w, error = %e, "couldn't switch preset");
+        }
+        self.persist();
+        self.refresh_extras();
     }
 
     /// Restore one window. Returns false if we weren't tracking it.
@@ -155,10 +284,14 @@ impl<A: WindowApi> Engine<A> {
         let Some(session) = self.sessions.remove(&w) else {
             return false;
         };
+        if let Some(c) = session.curtain {
+            self.api.destroy_curtain(c);
+        }
         if let Err(e) = styler::restore(&self.api, &session) {
             tracing::warn!(window = %w, error = %e, "couldn't restore window");
         }
         self.persist();
+        self.refresh_extras();
         true
     }
 
@@ -169,55 +302,286 @@ impl<A: WindowApi> Engine<A> {
         }
     }
 
-    /// The watcher, run every interval while any window is borderless.
+    /// Leave windows as they are (no restoring) but release everything we hold:
+    /// cursor clip and curtains. Used when exiting without restoring.
+    pub fn release_extras(&mut self) {
+        for s in self.sessions.values_mut() {
+            if let Some(c) = s.curtain.take() {
+                self.api.destroy_curtain(c);
+            }
+            s.curtain_shown_at = None;
+        }
+        if self.clipped.take().is_some() {
+            self.api.clip_cursor(None);
+        }
+    }
+
+    /// Paused: no watcher, no auto-apply, cursor released, curtains hidden.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        if paused {
+            self.pending.clear();
+        }
+        self.refresh_extras();
+    }
+
+    fn toggle_topmost(&mut self, w: WindowId) -> Outcome {
+        let on = !self.api.is_topmost(w);
+        if let Some(s) = self.sessions.get_mut(&w) {
+            s.topmost = on;
+        }
+        match self.api.set_topmost(w, on) {
+            Ok(()) => {
+                self.persist();
+                Outcome::Done
+            }
+            Err(ApiError::AccessDenied) => {
+                Outcome::Failed(Notice::AccessDenied { exe: self.api.process_name(w) })
+            }
+            Err(_) => Outcome::Ignored,
+        }
+    }
+
+    fn toggle_cursor_lock(&mut self, w: WindowId) -> Outcome {
+        let Some(s) = self.sessions.get_mut(&w) else {
+            return Outcome::Ignored;
+        };
+        s.lock_cursor = !s.lock_cursor;
+        self.persist();
+        self.refresh_extras();
+        Outcome::Done
+    }
+
+    fn next_monitor(&mut self, w: WindowId) -> Outcome {
+        let Some(current) = self.api.monitor_of(w) else {
+            return Outcome::Ignored;
+        };
+        let Some(next) = geometry::next_monitor(&self.api.monitors(), current) else {
+            return Outcome::Ignored;
+        };
+        if let Some(s) = self.sessions.get_mut(&w) {
+            s.footprint = match s.preset.size {
+                SizeMode::KeepOutline | SizeMode::KeepGameSize | SizeMode::SavedRect { .. } => {
+                    geometry::map_to_monitor(s.footprint, current, next)
+                }
+                mode => geometry::resolve(&mode, s.original.measured(), next),
+            };
+            // Keep the restore target on the same monitor as the window.
+            s.original.rect = geometry::map_to_monitor(s.original.rect, current, next);
+            s.original.outline = geometry::map_to_monitor(s.original.outline, current, next);
+            s.original.client = geometry::map_to_monitor(s.original.client, current, next);
+            s.curtain_shown_at = None;
+            let r = s.footprint;
+            if self.api.move_window(w, r).is_err() {
+                return Outcome::Ignored;
+            }
+            self.persist();
+            self.refresh_extras();
+            return Outcome::Done;
+        }
+        let Ok(r) = self.api.window_rect(w) else {
+            return Outcome::Ignored;
+        };
+        if self.api.show_state(w) != ShowState::Normal {
+            return Outcome::Ignored;
+        }
+        match self.api.move_window(w, geometry::map_to_monitor(r, current, next)) {
+            Ok(()) => Outcome::Done,
+            Err(_) => Outcome::Ignored,
+        }
+    }
+
+    fn window_info(&self, w: WindowId) -> Option<WindowInfo> {
+        let exe = self.api.process_name(w)?;
+        if self.settings.behavior.is_excluded(Some(&exe)) {
+            return None;
+        }
+        let rect = match self.sessions.get(&w) {
+            Some(s) => s.footprint,
+            None => styler::visible_outline(&self.api, w).ok()?,
+        };
+        Some(WindowInfo {
+            exe,
+            class: self.api.class_name(w),
+            title: self.api.title(w),
+            preset: self.sessions.get(&w).map(|s| s.preset.id),
+            rect,
+        })
+    }
+
+    fn monitor_for(&self, w: WindowId, fallback: Rect) -> Monitor {
+        self.api.monitor_of(w).unwrap_or(Monitor { bounds: fallback, work: fallback })
+    }
+
+    /// A window appeared (or the app just started and found it). If an app
+    /// profile matches, schedule its preset after the profile's delay.
+    pub fn window_shown(&mut self, w: WindowId, now_ms: u64) {
+        if self.paused || self.sessions.contains_key(&w) || self.pending.iter().any(|p| p.window == w) {
+            return;
+        }
+        let exe = self.api.process_name(w);
+        if self.settings.behavior.is_excluded(exe.as_deref()) {
+            return;
+        }
+        let class = self.api.class_name(w);
+        let title = self.api.title(w);
+        let Some(profile) = self.settings.profile_for(exe.as_deref(), class.as_deref(), title.as_deref())
+        else {
+            return;
+        };
+        if !profile.auto_apply || profile.wont_stay {
+            return;
+        }
+        self.pending.push(Pending {
+            window: w,
+            profile: profile.id,
+            preset: profile.preset,
+            due_ms: now_ms + u64::from(profile.delay_ms),
+        });
+    }
+
+    /// Check every existing window against the profiles (at startup).
+    pub fn scan_existing(&mut self, now_ms: u64) {
+        for w in self.api.top_level_windows() {
+            self.window_shown(w, now_ms);
+        }
+    }
+
+    /// When the engine next needs `tick`, if at all.
+    pub fn next_wakeup(&self, now_ms: u64) -> Option<u64> {
+        let watching =
+            (!self.sessions.is_empty()).then(|| now_ms + u64::from(self.settings.behavior.interval_ms));
+        let pending = self.pending.iter().map(|p| p.due_ms).min();
+        watching.into_iter().chain(pending).min()
+    }
+
+    /// The watcher, run every interval while any window is borderless, and
+    /// whenever a pending auto-apply is due.
     pub fn tick(&mut self, now_ms: u64) -> Vec<Notice> {
+        let mut notices = Vec::new();
         let mut changed = false;
 
         // Forget windows that closed.
-        let before = self.sessions.len();
         let api = &self.api;
-        self.sessions.retain(|w, _| api.is_window(*w));
-        changed |= self.sessions.len() != before;
+        let closed: Vec<WindowId> = self.sessions.keys().copied().filter(|w| !api.is_window(*w)).collect();
+        for w in closed {
+            if let Some(s) = self.sessions.remove(&w)
+                && let Some(c) = s.curtain
+            {
+                self.api.destroy_curtain(c);
+            }
+            if self.clipped == Some(w) {
+                self.clipped = None;
+                self.api.clip_cursor(None);
+            }
+            changed = true;
+        }
 
-        let mut give_up = Vec::new();
-        for (w, s) in self.sessions.iter_mut() {
-            if self.api.show_state(*w) != ShowState::Normal {
+        // Due profile auto-applies.
+        let (due, later): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|p| p.due_ms <= now_ms);
+        self.pending = later;
+        for p in due {
+            if self.paused || !self.api.is_window(p.window) || self.sessions.contains_key(&p.window) {
                 continue;
             }
-            let Ok(current) = self.api.style(*w) else {
-                continue;
-            };
+            if let Some(preset) = self.settings.preset(p.preset).cloned()
+                && let Outcome::Failed(n) = self.apply_new(p.window, preset, Some(p.profile))
+            {
+                notices.push(n);
+            }
+        }
 
-            if current & style::FRAME == 0 {
-                // Still borderless: remember if it was moved (FancyZones, Win+arrows).
-                if let Ok(r) = self.api.window_rect(*w) {
-                    changed |= s.track_move(r);
+        if !self.paused {
+            let behavior = &self.settings.behavior;
+            let mut give_up = Vec::new();
+            for (w, s) in self.sessions.iter_mut() {
+                if self.api.show_state(*w) != ShowState::Normal {
+                    continue;
                 }
-                continue;
+                let Ok(current) = self.api.style(*w) else {
+                    continue;
+                };
+
+                if current & style::FRAME == 0 {
+                    // Still borderless: remember if it was moved (FancyZones, Win+arrows).
+                    if let Ok(r) = self.api.window_rect(*w)
+                        && s.track_move(r)
+                    {
+                        s.curtain_shown_at = None;
+                        changed = true;
+                    }
+                    if s.topmost && !self.api.is_topmost(*w) {
+                        let _ = self.api.set_topmost(*w, true);
+                    }
+                    continue;
+                }
+                if !behavior.watch {
+                    continue;
+                }
+                // The frame came back.
+                let count = s.note_reapplied(now_ms, u64::from(behavior.give_up_window_ms));
+                if count > behavior.give_up_count as usize {
+                    give_up.push(*w);
+                } else if let Err(e) = styler::apply(&self.api, s) {
+                    tracing::debug!(window = %w, error = %e, "re-strip failed");
+                }
             }
-            if !self.config.watch {
-                continue;
-            }
-            // The frame came back.
-            if s.note_reapplied(now_ms, self.config.give_up_window_ms) > self.config.give_up_count {
-                give_up.push(*w);
-            } else if let Err(e) = styler::apply(&self.api, s, self.config.style) {
-                tracing::debug!(window = %w, error = %e, "re-strip failed");
+
+            for w in give_up {
+                let (exe, profile) =
+                    self.sessions.get(&w).map(|s| (s.exe.clone(), s.profile)).unwrap_or_default();
+                tracing::info!(window = %w, ?exe, "game keeps re-adding its frame; restoring");
+                self.restore(w);
+                notices.push(Notice::WontStayBorderless { exe, profile });
             }
         }
 
-        let mut notices = Vec::new();
-        for w in give_up {
-            let exe = self.sessions.get(&w).and_then(|s| s.exe.clone());
-            tracing::info!(window = %w, ?exe, "game keeps re-adding its frame; restoring");
-            self.restore(w);
-            notices.push(Notice::WontStayBorderless { exe });
-        }
-
+        self.refresh_extras();
         if changed {
             self.persist();
         }
         notices
+    }
+
+    /// Bring the curtains and cursor clip in line with the foreground window.
+    /// Call on every foreground change (and it runs on every tick).
+    pub fn refresh_extras(&mut self) {
+        let fg = self.api.foreground();
+        let paused = self.paused;
+        let mut clip_to = None;
+
+        for (w, s) in self.sessions.iter_mut() {
+            let active = !paused && fg == Some(*w);
+            if active && s.lock_cursor {
+                clip_to = self.api.client_rect(*w).ok();
+            }
+            // Black-out curtain, only while the game is in front.
+            if active && s.preset.black_out {
+                if s.curtain.is_none() {
+                    s.curtain = self.api.create_curtain(s.preset.black_out_color);
+                }
+                let area = self.api.monitor_of(*w).map_or(s.footprint, |m| m.bounds);
+                if let Some(c) = s.curtain
+                    && s.curtain_shown_at != Some(area)
+                {
+                    self.api.show_curtain(c, area, *w);
+                    s.curtain_shown_at = Some(area);
+                }
+            } else if let Some(c) = s.curtain
+                && s.curtain_shown_at.take().is_some()
+            {
+                self.api.hide_curtain(c);
+            }
+        }
+
+        match clip_to {
+            Some(r) => {
+                self.api.clip_cursor(Some(r));
+                self.clipped = fg;
+            }
+            None if self.clipped.take().is_some() => self.api.clip_cursor(None),
+            None => {}
+        }
     }
 
     fn persist(&self) {
@@ -230,220 +594,4 @@ impl<A: WindowApi> Engine<A> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::geom::Rect;
-    use crate::platform::CornerPreference;
-    use crate::platform::fake::{FakeApi, FakeWindow, NORMAL_EX_STYLE, NORMAL_STYLE};
-
-    // Client 2542x1328 at (1289,47), as in the Guild Wars 2 logs.
-    fn game() -> FakeWindow {
-        FakeWindow::captioned("game.exe", Rect::new(1289, 47, 2542, 1328))
-    }
-
-    fn engine(api: FakeApi) -> Engine<FakeApi> {
-        Engine::new(api, EngineConfig::default(), None)
-    }
-
-    #[test]
-    fn borderless_keeps_visible_outline() {
-        let api = FakeApi::new();
-        let w = api.add(game());
-        let visible_before = api.get(w).visible();
-        let mut e = engine(api);
-
-        assert_eq!(e.toggle(w), ToggleOutcome::MadeBorderless);
-        let after = e.api().get(w);
-        assert_eq!(after.style & style::FRAME, 0);
-        assert_eq!(after.ex_style & style::WS_EX_EDGES, 0);
-        assert_eq!(
-            after.rect, visible_before,
-            "window should fill its old visible outline"
-        );
-        assert_eq!(
-            after.client(),
-            visible_before,
-            "game area grows into the title bar's space"
-        );
-        assert_eq!(after.corner, CornerPreference::Round);
-    }
-
-    #[test]
-    fn second_toggle_restores_exactly() {
-        let api = FakeApi::new();
-        let w = api.add(game());
-        let before = api.get(w);
-        let mut e = engine(api);
-
-        e.toggle(w);
-        assert_eq!(e.toggle(w), ToggleOutcome::Restored);
-        let after = e.api().get(w);
-        assert_eq!(
-            (after.style, after.ex_style, after.rect),
-            (before.style, before.ex_style, before.rect)
-        );
-        assert_eq!(after.corner, CornerPreference::Default);
-        assert!(!e.is_borderless(w));
-    }
-
-    #[test]
-    fn already_borderless_windows_are_left_alone() {
-        let api = FakeApi::new();
-        let mut popup = game();
-        popup.style = 0x9400_0000; // WS_POPUP | WS_VISIBLE
-        let w = api.add(popup.clone());
-        let mut e = engine(api);
-
-        assert_eq!(e.toggle(w), ToggleOutcome::Ignored);
-        assert_eq!(e.api().get(w).style, popup.style, "must never gain a frame");
-    }
-
-    #[test]
-    fn maximized_windows_are_ignored() {
-        let api = FakeApi::new();
-        let mut g = game();
-        g.show = ShowState::Maximized;
-        let w = api.add(g);
-        let mut e = engine(api);
-        assert_eq!(e.toggle(w), ToggleOutcome::Ignored);
-    }
-
-    #[test]
-    fn access_denied_rolls_back_and_reports() {
-        let api = FakeApi::new();
-        let mut g = game();
-        g.access_denied = true;
-        let w = api.add(g);
-        let mut e = engine(api);
-
-        assert_eq!(
-            e.toggle(w),
-            ToggleOutcome::Failed(Notice::AccessDenied {
-                exe: Some("game.exe".into())
-            })
-        );
-        assert!(!e.is_borderless(w));
-        assert_eq!(e.api().get(w).style, NORMAL_STYLE);
-        assert_eq!(e.api().get(w).ex_style, NORMAL_EX_STYLE);
-    }
-
-    #[test]
-    fn watcher_restrips_a_returning_frame() {
-        let api = FakeApi::new();
-        let w = api.add(game());
-        let mut e = engine(api);
-        e.toggle(w);
-        let footprint = e.api().get(w).rect;
-
-        // The game puts its frame back once (e.g. after a resolution change).
-        e.api().with(w, |g| g.style |= style::FRAME);
-        assert!(e.tick(1000).is_empty());
-        let g = e.api().get(w);
-        assert_eq!(g.style & style::FRAME, 0);
-        assert_eq!(g.rect, footprint);
-        assert!(e.is_borderless(w));
-    }
-
-    #[test]
-    fn games_that_fight_back_are_restored_with_a_notice() {
-        let api = FakeApi::new();
-        let w = api.add(game());
-        let before = api.get(w);
-        let mut e = engine(api);
-        e.toggle(w);
-        e.api().with(w, |g| g.fights = true);
-        e.api().with(w, |g| g.style |= style::FRAME);
-
-        let mut notices = Vec::new();
-        for t in 0..10 {
-            notices.extend(e.tick(t * 100));
-        }
-        assert_eq!(
-            notices,
-            vec![Notice::WontStayBorderless {
-                exe: Some("game.exe".into())
-            }]
-        );
-        assert!(!e.is_borderless(w));
-        assert_eq!(
-            e.api().get(w).rect,
-            before.rect,
-            "put back where it started"
-        );
-    }
-
-    #[test]
-    fn occasional_returns_spread_out_do_not_give_up() {
-        let api = FakeApi::new();
-        let w = api.add(game());
-        let mut e = engine(api);
-        e.toggle(w);
-        for t in 0..10 {
-            e.api().with(w, |g| g.style |= style::FRAME);
-            assert!(e.tick(t * 5000).is_empty());
-        }
-        assert!(e.is_borderless(w));
-    }
-
-    #[test]
-    fn moving_a_borderless_window_moves_the_restore_target() {
-        let api = FakeApi::new();
-        let w = api.add(game());
-        let before = api.get(w);
-        let mut e = engine(api);
-        e.toggle(w);
-
-        // FancyZones moves it 100 px left and makes it 40 px shorter.
-        e.api().with(w, |g| {
-            g.rect.x -= 100;
-            g.rect.h -= 40;
-        });
-        e.tick(100);
-        e.toggle(w);
-        let after = e.api().get(w);
-        assert_eq!(
-            after.rect,
-            Rect::new(
-                before.rect.x - 100,
-                before.rect.y,
-                before.rect.w,
-                before.rect.h - 40
-            )
-        );
-    }
-
-    #[test]
-    fn closed_windows_are_forgotten() {
-        let api = FakeApi::new();
-        let w = api.add(game());
-        let mut e = engine(api);
-        e.toggle(w);
-        e.api().close(w);
-        e.tick(100);
-        assert!(!e.is_borderless(w));
-    }
-
-    #[test]
-    fn state_survives_a_restart_but_rejects_reused_handles() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-
-        let api = FakeApi::new();
-        let kept = api.add(game());
-        let reused = api.add(game());
-        let mut e = Engine::new(api, EngineConfig::default(), Some(path.clone()));
-        e.toggle(kept);
-        e.toggle(reused);
-        let before = e.api().get(kept);
-
-        // "Restart": a new engine over the same windows, where one HWND now
-        // belongs to a different program.
-        let Engine { api, .. } = e;
-        api.with(reused, |g| g.exe = "other.exe".into());
-        let mut e = Engine::new(api, EngineConfig::default(), Some(path));
-        assert!(e.is_borderless(kept));
-        assert!(!e.is_borderless(reused));
-        assert_eq!(e.api().get(kept).rect, before.rect);
-        assert_eq!(e.toggle(kept), ToggleOutcome::Restored);
-    }
-}
+mod tests;

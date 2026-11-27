@@ -31,11 +31,7 @@ pub fn run(commands: Receiver<Command>, state_path: PathBuf, emit: impl Fn(Event
 
     loop {
         // Only wake up every 100 ms while something is borderless.
-        let wait = if engine.sessions().next().is_some() {
-            TICK
-        } else {
-            IDLE
-        };
+        let wait = if engine.sessions().next().is_some() { TICK } else { IDLE };
         match commands.recv_timeout(wait) {
             Ok(Command::Toggle(w)) => match engine.toggle(w) {
                 ToggleOutcome::Failed(notice) => emit(Event::Notice(notice)),

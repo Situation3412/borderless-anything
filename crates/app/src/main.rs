@@ -51,21 +51,19 @@ fn main() -> anyhow::Result<()> {
     // (like Dispatcher.Invoke in WPF).
     let ui = tray.as_weak();
     let state_path = data_dir.join("state.json");
-    let engine = std::thread::Builder::new()
-        .name("engine".into())
-        .spawn(move || {
-            engine_thread::run(rx, state_path, move |event| {
-                let ui = ui.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(tray) = ui.upgrade() else { return };
-                    match event {
-                        Event::BorderlessCount(n) => tray.set_borderless_count(n as i32),
-                        // Toast notifications arrive in a later milestone.
-                        Event::Notice(notice) => tracing::warn!(?notice, "notice"),
-                    }
-                });
+    let engine = std::thread::Builder::new().name("engine".into()).spawn(move || {
+        engine_thread::run(rx, state_path, move |event| {
+            let ui = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(tray) = ui.upgrade() else { return };
+                match event {
+                    Event::BorderlessCount(n) => tray.set_borderless_count(n as i32),
+                    // Toast notifications arrive in a later milestone.
+                    Event::Notice(notice) => tracing::warn!(?notice, "notice"),
+                }
             });
-        })?;
+        });
+    })?;
 
     {
         let tx = tx.clone();
@@ -93,10 +91,7 @@ fn main() -> anyhow::Result<()> {
                 return;
             }
             // Debounce: ignore key repeat and rapid double presses.
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
             if now.saturating_sub(last_press.swap(now, Ordering::Relaxed)) < 300 {
                 return;
             }
@@ -122,15 +117,7 @@ fn init_logging(dir: &std::path::Path) -> Option<tracing_appender::non_blocking:
     std::fs::create_dir_all(dir).ok()?;
     let (writer, guard) =
         tracing_appender::non_blocking(tracing_appender::rolling::daily(dir, "borderless.log"));
-    let level = if cfg!(debug_assertions) {
-        tracing::Level::DEBUG
-    } else {
-        tracing::Level::INFO
-    };
-    tracing_subscriber::fmt()
-        .with_writer(writer)
-        .with_ansi(false)
-        .with_max_level(level)
-        .init();
+    let level = if cfg!(debug_assertions) { tracing::Level::DEBUG } else { tracing::Level::INFO };
+    tracing_subscriber::fmt().with_writer(writer).with_ansi(false).with_max_level(level).init();
     Some(guard)
 }
