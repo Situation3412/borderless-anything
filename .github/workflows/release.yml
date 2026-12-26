@@ -41,6 +41,26 @@ jobs:
           command -v ISCC >/dev/null || [ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ] || choco install innosetup -y --no-progress
           MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=${{ steps.v.outputs.version }}" installer/borderless.iss
           (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      # Stops the release if Defender flags anything. The harmless EICAR test
+      # file goes first, to prove that the scanner really works here.
+      - name: Scan with Microsoft Defender
+        shell: pwsh
+        run: |
+          $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $scanner -SignatureUpdate
+          function Scan($path) {
+            & $scanner -Scan -ScanType 3 -File $path -DisableRemediation | Out-Host
+            $LASTEXITCODE
+          }
+          $test = Join-Path $env:RUNNER_TEMP "eicar.txt"
+          $eicar = 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR', 'STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' -join '-'
+          Set-Content $test $eicar -NoNewline
+          if ((Scan $test) -ne 2) { throw "Defender missed the test file, so its scan proves nothing" }
+          Remove-Item $test -ErrorAction SilentlyContinue
+          foreach ($file in @("package\borderless.exe") + (Get-ChildItem dist -File | ForEach-Object FullName)) {
+            if ((Scan (Resolve-Path $file).Path) -ne 0) { throw "Defender flagged $file" }
+          }
+          exit 0
       - uses: actions/upload-artifact@v4
         with:
           name: borderless-${{ steps.v.outputs.version }}

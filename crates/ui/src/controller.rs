@@ -363,8 +363,11 @@ impl SettingsUi {
         self.window.global::<Bridge>().set_startup_status(text.into());
     }
 
-    pub fn set_startup_needs_repair(&self, broken: bool) {
-        self.window.global::<Bridge>().set_startup_needs_repair(broken);
+    pub fn set_startup_problem(&self, problem: Option<borderless_core::startup::Problem>) {
+        let (title, detail) = problem.map_or(("", ""), crate::messages::startup_problem);
+        let b = self.window.global::<Bridge>();
+        b.set_startup_problem(title.into());
+        b.set_startup_problem_detail(detail.into());
     }
 
     pub fn set_update_status(&self, text: &str, available: bool) {

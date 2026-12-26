@@ -10,10 +10,19 @@ AppName=Borderless
 AppVersion={#AppVersion}
 AppPublisher=Situation3412
 AppPublisherURL=https://github.com/Situation3412/borderless-anything
-DefaultDirName={localappdata}\Programs\Borderless
+AppSupportURL=https://github.com/Situation3412/borderless-anything/issues
+AppCopyright=Copyright (c) 2026 Situation3412
+VersionInfoVersion={#AppVersion}
+VersionInfoDescription=Borderless setup
+; Program Files when installing for all users, else the user's own Programs folder.
+DefaultDirName={autopf}\Borderless
 DisableProgramGroupPage=yes
 DisableDirPage=yes
+; Setup asks: just me (no administrator rights) or all users. Only the latter
+; can start as administrator at sign-in, because other programs can't replace it.
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog commandline
+UsedUserAreasWarning=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SourceDir=..
@@ -30,7 +39,7 @@ SolidCompression=yes
 Source: "package\*"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Borderless"; Filename: "{app}\borderless.exe"
+Name: "{autoprograms}\Borderless"; Filename: "{app}\borderless.exe"
 
 [Run]
 Filename: "{app}\borderless.exe"; Description: "Start Borderless"; Flags: nowait postinstall skipifsilent
@@ -38,17 +47,12 @@ Filename: "{app}\borderless.exe"; Description: "Start Borderless"; Flags: nowait
 [UninstallRun]
 Filename: "{app}\borderless.exe"; Parameters: "--quit"; RunOnceId: "Quit"; Flags: runhidden
 ; The administrator startup task, if there is one (asks for permission).
-Filename: "{app}\borderless.exe"; Parameters: "--remove-task"; RunOnceId: "Task"; Verb: runas; Flags: shellexec waituntilterminated skipifdoesntexist; Check: HasTask
+Filename: "{app}\borderless.exe"; Parameters: "--remove-task"; RunOnceId: "Task"; Flags: runhidden; Check: IsAdminInstallMode
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Borderless"; Flags: uninsdeletevalue
 
 [Code]
-function HasTask(): Boolean;
-begin
-  Result := FileExists(ExpandConstant('{commonpf64}\Borderless\borderless.exe'));
-end;
-
 { A running copy would lock the exe: ask it to quit (it restores windows). }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var

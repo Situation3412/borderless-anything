@@ -12,7 +12,11 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
+      VALUE "CompanyName", "Situation3412"
       VALUE "FileDescription", "Borderless"
+      VALUE "InternalName", "borderless"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Situation3412. MIT License."
+      VALUE "Comments", "https://github.com/Situation3412/borderless-anything"
       VALUE "ProductName", "Borderless"
       VALUE "FileVersion", "0.2.0"
       VALUE "ProductVersion", "0.2.0"

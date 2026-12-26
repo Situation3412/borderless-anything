@@ -154,10 +154,16 @@ fn general_page() {
     ui.set_elevated(true);
     assert!(!exists(&ui, "Restart as administrator", AccessibleRole::Button));
 
-    assert!(!exists(&ui, "Repair", AccessibleRole::Button));
-    ui.set_startup_needs_repair(true);
-    click(&ui, "Repair");
+    use borderless_core::startup::Problem;
+    assert!(!exists(&ui, "Fix it", AccessibleRole::Button));
+    ui.set_startup_problem(Some(Problem::WrongExe));
+    assert!(!all(&ui, "Administrator startup needs attention").is_empty());
+    ui.set_startup_problem(Some(Problem::Missing));
+    assert!(!all(&ui, "Borderless won't start with Windows").is_empty());
+    click(&ui, "Fix it");
     assert_eq!(host.requests.borrow().last(), Some(&Request::RepairStartup));
+    ui.set_startup_problem(None);
+    assert!(!exists(&ui, "Fix it", AccessibleRole::Button));
 
     ui.set_startup_status("Couldn't create the startup task.");
     assert!(!all(&ui, "Couldn't create the startup task.").is_empty());

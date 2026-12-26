@@ -68,7 +68,9 @@ export global Bridge {
     in-out property <bool> restore-on-exit;
     in-out property <bool> welcomed: true;
     in property <string> startup-status;
-    in property <bool> startup-needs-repair;
+    // Title and explanation, when Windows won't start Borderless as asked.
+    in property <string> startup-problem;
+    in property <string> startup-problem-detail;
     in-out property <bool> auto-check-updates;
     in property <string> update-status;
     in property <bool> update-available;

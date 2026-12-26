@@ -243,14 +243,13 @@ impl App {
         paths::startup_name(&self.instance)
     }
 
-    /// Make the startup entries match the settings, without prompting
-    /// (e.g. refresh the Run key's path if the exe moved).
+    /// Tidy the startup entries at launch, without prompting (e.g. refresh
+    /// the Run key's path if the exe moved). Never adds one.
     fn sync_startup_quietly(&self) {
         let name = self.startup_name();
-        let steps =
-            startup::steps(startup_os::current(&name), startup::desired(&self.settings.borrow().general));
-        let quiet: Vec<Step> = steps.into_iter().filter(|s| self.elevated || !s.needs_elevation()).collect();
-        if let Err(e) = startup_os::apply(&name, &quiet, self.elevated) {
+        let want = startup::desired(&self.settings.borrow().general);
+        let steps = startup::quiet_steps(startup_os::current(&name), want);
+        if let Err(e) = startup_os::apply(&name, &steps, self.elevated) {
             tracing::warn!(error = %e, "couldn't update startup entries");
         }
     }
@@ -276,11 +275,16 @@ impl App {
                             s.general.run_as_admin = previous.run_as_admin;
                             true
                         });
-                        app.sync_startup_quietly();
+                        // Put back a Run key that was removed on the way.
+                        let want = startup::desired(&app.settings.borrow().general);
+                        if want.run_key {
+                            let _ = startup_os::apply(&app.startup_name(), &[Step::AddRunKey], app.elevated);
+                        }
                         if let Some(ui) = app.settings_ui.borrow().as_ref() {
                             ui.set_startup_status(&format!("Couldn't change how Borderless starts: {e}."));
                         }
                     }
+                    app.check_startup();
                 })
             });
         });
@@ -348,22 +352,19 @@ impl App {
                 win::focus_own_window(SETTINGS_TITLE);
             })
         });
-        self.check_startup_task();
+        self.check_startup();
     }
 
-    /// Offer a repair if the elevated startup task runs an old, missing or
-    /// unprotected exe.
-    fn check_startup_task(&self) {
-        if !startup::desired(&self.settings.borrow().general).task {
-            return;
-        }
-        let name = self.startup_name();
+    /// Say so in Settings, with a button to fix it, if Borderless won't start
+    /// with Windows as asked.
+    fn check_startup(&self) {
+        let (name, want) = (self.startup_name(), startup::desired(&self.settings.borrow().general));
         std::thread::spawn(move || {
-            let broken = startup_os::task_needs_repair(&name);
+            let problem = startup_os::problem(&name, want);
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| {
                     if let Some(ui) = app.settings_ui.borrow().as_ref() {
-                        ui.set_startup_needs_repair(broken);
+                        ui.set_startup_problem(problem);
                     }
                 })
             });
@@ -372,16 +373,21 @@ impl App {
 
     fn repair_startup(&self) {
         let (name, elevated) = (self.startup_name(), self.elevated);
+        let want = startup::desired(&self.settings.borrow().general);
         std::thread::spawn(move || {
-            let result = startup_os::apply(&name, &[Step::CreateTask], elevated);
-            let broken = startup_os::task_needs_repair(&name);
+            let mut steps = startup::steps(startup_os::current(&name), want);
+            if want.task && !steps.contains(&Step::CreateTask) {
+                steps.push(Step::CreateTask); // it exists, but runs the wrong exe
+            }
+            let result = startup_os::apply(&name, &steps, elevated);
+            let problem = startup_os::problem(&name, want);
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app| {
                     if let Some(ui) = app.settings_ui.borrow().as_ref() {
-                        ui.set_startup_needs_repair(broken);
+                        ui.set_startup_problem(problem);
                         ui.set_startup_status(&match result {
                             Ok(()) => String::new(),
-                            Err(e) => format!("Couldn't repair the startup task: {e}."),
+                            Err(e) => format!("Couldn't change how Borderless starts: {e}."),
                         });
                     }
                 })

@@ -67,21 +67,55 @@ fn is_below(path: &str, folder: &str) -> bool {
         && path.strip_prefix(&folder).is_some_and(|rest| rest.starts_with('\\'))
 }
 
-/// The exe the elevated task should run. It must sit where only an
-/// administrator can replace it, or any program could swap it and be
-/// started elevated at the next sign-in. If we're not already in a Program
-/// Files folder, that means a copy of us in the first one.
-pub fn task_exe(current_exe: &str, program_files: &[String]) -> String {
-    if program_files.iter().any(|f| is_below(current_exe, f)) {
-        return current_exe.to_owned();
-    }
-    let root = program_files.first().map_or(r"C:\Program Files", |f| f.trim_end_matches('\\'));
-    format!(r"{root}\Borderless\borderless.exe")
+/// Whether `exe` may be started elevated at sign-in. It must sit where only
+/// an administrator can replace it, or any program could swap it and be
+/// started as administrator next time.
+pub fn is_protected(exe: &str, program_files: &[String]) -> bool {
+    program_files.iter().any(|f| is_below(exe, f))
 }
 
-/// Whether an existing task definition (from `schtasks /XML`) runs `exe`.
-pub fn task_runs(task_xml: &str, exe: &str) -> bool {
-    task_xml.to_lowercase().contains(&format!("<command>{}</command>", xml_escape(exe).to_lowercase()))
+/// The steps for an ordinary launch, when nobody asked for a change. An
+/// existing Run key gets the current path, but a missing one stays missing:
+/// the user or their antivirus removed it, and the Settings window says so.
+pub fn quiet_steps(current: StartupState, want: StartupState) -> Vec<Step> {
+    let mut steps = steps(current, want);
+    steps.retain(|s| !s.needs_elevation() && (*s != Step::AddRunKey || current.run_key));
+    steps
+}
+
+/// Something about starting with Windows that needs the user's decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// Should start with Windows, but the entry is gone.
+    Missing,
+    /// The elevated task runs an exe that's gone or that any program could replace.
+    WrongExe,
+}
+
+/// `task_exe_ok`: whether the existing task's exe is present and protected.
+pub fn problem(current: StartupState, want: StartupState, task_exe_ok: bool) -> Option<Problem> {
+    if (want.run_key && !current.run_key) || (want.task && !current.task) {
+        Some(Problem::Missing)
+    } else if want.task && !task_exe_ok {
+        Some(Problem::WrongExe)
+    } else {
+        None
+    }
+}
+
+/// The exe that a task definition runs.
+pub fn task_command(task_xml: &str) -> Option<String> {
+    let (_, rest) = task_xml.split_once("<Command>")?;
+    let (command, _) = rest.split_once("</Command>")?;
+    Some(xml_unescape(command.trim().trim_matches('"')))
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&") // last, so "&amp;lt;" becomes "&lt;"
 }
 
 fn xml_escape(s: &str) -> String {
@@ -174,24 +208,53 @@ mod tests {
     }
 
     #[test]
-    fn the_task_runs_a_protected_exe() {
+    fn only_program_files_is_protected() {
         let roots = [r"C:\Program Files".to_string(), r"C:\Program Files (x86)\".to_string()];
-        let copy = r"C:\Program Files\Borderless\borderless.exe";
-        assert_eq!(task_exe(r"C:\Users\me\Downloads\borderless.exe", &roots), copy);
-        assert_eq!(task_exe(r"C:\Program Files Evil\b.exe", &roots), copy);
-        assert_eq!(task_exe(r"C:\Program Files\..\Users\me\b.exe", &roots), copy);
-        assert_eq!(task_exe(r"c:\program files\Mine\b.exe", &roots), r"c:\program files\Mine\b.exe");
-        assert_eq!(task_exe(r"C:\Program Files (x86)\b.exe", &roots), r"C:\Program Files (x86)\b.exe");
-        assert_eq!(task_exe(r"D:\b.exe", &[]), copy);
-        assert_eq!(task_exe(r"\b.exe", &[String::new()]), r"\Borderless\borderless.exe");
+        assert!(is_protected(r"c:\program files\Borderless\b.exe", &roots));
+        assert!(is_protected(r"C:\Program Files (x86)\b.exe", &roots));
+        assert!(!is_protected(r"C:\Users\me\Downloads\borderless.exe", &roots));
+        assert!(!is_protected(r"C:\Program Files Evil\b.exe", &roots));
+        assert!(!is_protected(r"C:\Program Files\..\Users\me\b.exe", &roots));
+        assert!(!is_protected(r"C:\Program Files\b.exe", &[]));
+        assert!(!is_protected(r"\b.exe", &[String::new()]));
     }
 
     #[test]
-    fn task_definitions_are_checked_for_their_exe() {
-        let xml = task_xml(r"C:\A & B\b.exe", "me");
-        assert!(task_runs(&xml, r"c:\a & b\B.exe"));
-        assert!(!task_runs(&xml, r"C:\A & B\other.exe"));
-        assert!(!task_runs("", "b.exe"));
+    fn a_launch_never_brings_back_a_removed_entry() {
+        let none = StartupState::default();
+        let key = StartupState { run_key: true, task: false };
+        let task = StartupState { run_key: false, task: true };
+        assert_eq!(quiet_steps(none, key), vec![]);
+        assert_eq!(quiet_steps(key, key), vec![Step::AddRunKey], "refreshes the path");
+        assert_eq!(quiet_steps(key, none), vec![Step::RemoveRunKey]);
+        assert_eq!(quiet_steps(none, task), vec![]);
+        assert_eq!(quiet_steps(task, none), vec![]);
+        assert_eq!(quiet_steps(key, task), vec![Step::RemoveRunKey]);
+    }
+
+    #[test]
+    fn startup_problems() {
+        let none = StartupState::default();
+        let key = StartupState { run_key: true, task: false };
+        let task = StartupState { run_key: false, task: true };
+        assert_eq!(problem(none, none, false), None);
+        assert_eq!(problem(none, key, false), Some(Problem::Missing));
+        assert_eq!(problem(key, key, false), None);
+        assert_eq!(problem(none, task, true), Some(Problem::Missing));
+        assert_eq!(problem(key, task, true), Some(Problem::Missing));
+        assert_eq!(problem(task, task, true), None);
+        assert_eq!(problem(task, task, false), Some(Problem::WrongExe));
+        assert_eq!(problem(task, none, false), None);
+    }
+
+    #[test]
+    fn a_task_definition_tells_its_exe() {
+        let exe = r#"C:\A & B\<x>'s &lt; b.exe"#;
+        assert_eq!(task_command(&task_xml(exe, "me")).as_deref(), Some(exe));
+        assert_eq!(task_command(r#"<Command> "C:\b.exe" </Command>"#).as_deref(), Some(r"C:\b.exe"));
+        assert_eq!(xml_unescape("&gt;&quot;"), ">\"");
+        assert_eq!(task_command(""), None);
+        assert_eq!(task_command("<Command>b.exe"), None);
     }
 
     #[test]

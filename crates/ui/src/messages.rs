@@ -1,6 +1,7 @@
 //! Wording for notifications (title, body). Only things the user can act on.
 
 use borderless_core::engine::{Notice, Skip};
+use borderless_core::startup::Problem;
 
 fn app_name(exe: &Option<String>) -> String {
     exe.as_deref()
@@ -75,6 +76,24 @@ pub fn profile_saved(name: &str) -> (String, String) {
     )
 }
 
+/// Why administrator startup was refused (fits after "Couldn't …: ").
+pub const NEEDS_INSTALL: &str =
+    "starting as administrator at every sign-in needs the installer's \"Install for all users\" option";
+
+/// Title and explanation for the row on the General page.
+pub fn startup_problem(p: Problem) -> (&'static str, &'static str) {
+    match p {
+        Problem::Missing => (
+            "Borderless won't start with Windows",
+            "Its startup entry is gone. You or another program, such as an antivirus, may have removed it.",
+        ),
+        Problem::WrongExe => (
+            "Administrator startup needs attention",
+            "Its startup entry points to a program that's missing or not protected from changes.",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +132,10 @@ mod tests {
         assert_eq!(t, "Another app is using some hotkeys");
         assert!(b.starts_with("A, B won't work") && b.contains("change them "));
         assert_eq!(suggest_profile("Wow.exe").0, "Always make Wow borderless?");
+
+        assert!(startup_problem(Problem::Missing).1.contains("antivirus"));
+        assert!(startup_problem(Problem::WrongExe).0.contains("Administrator"));
+        assert!(NEEDS_INSTALL.contains("Install for all users"));
 
         assert_eq!(profile_saved("Hades II").0, "Saved Hades II as an app profile");
     }

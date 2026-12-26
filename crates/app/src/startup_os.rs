@@ -1,20 +1,24 @@
 //! Applying the start-with-Windows plan: HKCU Run key, or a Task Scheduler
 //! logon task (created by an elevated helper run of this exe).
 
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
 
-use borderless_core::startup::{self, StartupState, Step};
+use borderless_core::startup::{self, Problem, StartupState, Step};
 use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
-use windows::core::{HSTRING, w};
+use windows::Win32::System::TaskScheduler::{
+    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::core::{BSTR, HSTRING, w};
 
 use crate::win;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
 fn run_key_present(name: &str) -> bool {
@@ -46,111 +50,87 @@ fn remove_run_key(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn schtasks(args: &[&str]) -> bool {
-    Command::new("schtasks.exe")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn task_present(name: &str) -> bool {
-    schtasks(&["/Query", "/TN", name])
-}
-
-/// The exe the logon task runs: this one, or its copy in Program Files.
-fn task_exe() -> String {
-    startup::task_exe(&win::exe_path(), &win::program_files())
-}
-
-/// Put a copy of this exe where only administrators can change it. A running
-/// exe can't be overwritten but can be renamed, so an old copy steps aside.
-fn install_protected_copy(target: &str) -> Result<(), String> {
-    let (source, target) = (win::exe_path(), Path::new(target));
-    if source.eq_ignore_ascii_case(&target.display().to_string()) {
-        return Ok(());
+/// Call Task Scheduler's API with its root folder. Like a C# `using` block:
+/// COM is set up before and cleaned up after.
+fn with_tasks<T>(f: impl FnOnce(&ITaskFolder) -> windows::core::Result<T>) -> windows::core::Result<T> {
+    unsafe {
+        // Fails harmlessly if this thread already uses COM another way.
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| {
+            let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let none = VARIANT::default();
+            service.Connect(&none, &none, &none, &none)?;
+            f(&service.GetFolder(&BSTR::from("\\"))?)
+        })();
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        result
     }
-    let dir = target.parent().ok_or("bad startup path")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let old = target.with_extension("old");
-    let _ = std::fs::remove_file(&old);
-    if target.exists() {
-        std::fs::rename(target, &old).map_err(|e| e.to_string())?;
-    }
-    if let Err(e) = std::fs::copy(&source, target) {
-        let _ = std::fs::rename(&old, target);
-        return Err(e.to_string());
-    }
-    let _ = std::fs::remove_file(&old); // fails while it's running; next time then
-    Ok(())
 }
 
-fn same_contents(a: &Path, b: &Path) -> bool {
-    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
-    len(a).is_some() && len(a) == len(b) && std::fs::read(a).ok() == std::fs::read(b).ok()
+/// The definition of the task called `name`, if there is one.
+fn task_definition(name: &str) -> Option<String> {
+    with_tasks(|folder| unsafe { folder.GetTask(&BSTR::from(name))?.Xml() }).ok().map(|x| x.to_string())
 }
 
-/// Whether the logon task exists but runs the wrong exe: an unprotected one,
-/// one that's gone, or another version. Slow (runs schtasks).
-pub fn task_needs_repair(name: &str) -> bool {
-    let Ok(out) = Command::new("schtasks.exe")
-        .args(["/Query", "/TN", name, "/XML"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return false;
-    };
-    let target = task_exe();
-    out.status.success()
-        && (!startup::task_runs(&String::from_utf8_lossy(&out.stdout), &target)
-            || !same_contents(Path::new(&win::exe_path()), Path::new(&target)))
+fn register_task(name: &str, xml: &str) -> windows::core::Result<()> {
+    let none = VARIANT::default();
+    with_tasks(|folder| unsafe {
+        folder.RegisterTask(
+            &BSTR::from(name),
+            &BSTR::from(xml),
+            TASK_CREATE_OR_UPDATE.0,
+            &none,
+            &none,
+            TASK_LOGON_INTERACTIVE_TOKEN,
+            &none,
+        )
+    })
+    .map(|_| ())
+}
+
+/// Whether this exe may be started as administrator at sign-in.
+fn is_installed_for_everyone() -> bool {
+    startup::is_protected(&win::exe_path(), &win::program_files())
+}
+
+/// What's wrong with how Borderless starts with Windows, if anything.
+pub fn problem(name: &str, want: StartupState) -> Option<Problem> {
+    let exe = task_definition(name).and_then(|xml| startup::task_command(&xml));
+    let ok = exe.is_some_and(|e| startup::is_protected(&e, &win::program_files()) && Path::new(&e).exists());
+    startup::problem(current(name), want, ok)
 }
 
 /// Create the elevated logon task for `user`. Must run elevated.
 pub fn create_task(name: &str, user: &str) -> Result<(), String> {
-    let exe = task_exe();
-    install_protected_copy(&exe)?;
-    let xml = startup::task_xml(&exe, user);
-    // schtasks wants UTF-16 (with BOM) to match the XML declaration.
-    let mut bytes = vec![0xFF, 0xFE];
-    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
-    // Next to the protected exe, not in the temp folder, where another program
-    // could change it before schtasks reads it.
-    let file = Path::new(&exe).with_file_name(format!("{name}-task.xml"));
-    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
-    let path = file.display().to_string();
-    let ok = schtasks(&["/Create", "/TN", name, "/XML", &path, "/F"]);
-    let _ = std::fs::remove_file(&file);
-    if ok { Ok(()) } else { Err("Task Scheduler refused the startup task".into()) }
+    if !is_installed_for_everyone() {
+        return Err(borderless_ui::messages::NEEDS_INSTALL.into());
+    }
+    register_task(name, &startup::task_xml(&win::exe_path(), user))
+        .map_err(|e| format!("Task Scheduler refused the startup task ({})", e.message()))
 }
 
 /// Delete the logon task. Must run elevated.
 pub fn delete_task(name: &str) -> Result<(), String> {
-    if !task_present(name) || schtasks(&["/Delete", "/TN", name, "/F"]) {
-        // Tidy up our copy, unless it's the exe that's running now.
-        let copy = task_exe();
-        if !copy.eq_ignore_ascii_case(&win::exe_path()) {
-            let copy = Path::new(&copy);
-            let _ = std::fs::remove_file(copy);
-            let _ = std::fs::remove_file(copy.with_extension("old"));
-            if let Some(dir) = copy.parent() {
-                let _ = std::fs::remove_dir(dir); // only if it's empty now
-            }
-        }
-        Ok(())
-    } else {
-        Err("couldn't remove the startup task".into())
+    if task_definition(name).is_none() {
+        return Ok(());
     }
+    with_tasks(|folder| unsafe { folder.DeleteTask(&BSTR::from(name), 0) })
+        .map_err(|e| format!("couldn't remove the startup task ({})", e.message()))
 }
 
 pub fn current(name: &str) -> StartupState {
-    StartupState { run_key: run_key_present(name), task: task_present(name) }
+    StartupState { run_key: run_key_present(name), task: task_definition(name).is_some() }
 }
 
 /// Run the steps. Task changes need administrator rights: done directly when
 /// elevated, otherwise via one UAC prompt (blocking, so call off the UI thread).
 pub fn apply(name: &str, steps: &[Step], elevated: bool) -> Result<(), String> {
+    // Check first, so a refusal changes nothing and shows no UAC prompt.
+    if steps.contains(&Step::CreateTask) && !is_installed_for_everyone() {
+        return Err(borderless_ui::messages::NEEDS_INSTALL.into());
+    }
     for step in steps {
         match step {
             Step::AddRunKey => set_run_key(name, &win::exe_path())?,
@@ -171,4 +151,41 @@ pub fn apply(name: &str, steps: &[Step], elevated: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_tasks_are_no_problem() {
+        let name = format!("Borderless-test-missing-{}", std::process::id());
+        assert_eq!(task_definition(&name), None);
+        assert_eq!(delete_task(&name), Ok(()));
+    }
+
+    #[test]
+    fn an_exe_outside_program_files_gets_no_elevated_task() {
+        let name = format!("Borderless-test-refused-{}", std::process::id());
+        assert!(create_task(&name, &win::user_name()).is_err());
+        assert!(apply(&name, &[Step::RemoveRunKey, Step::CreateTask], false).is_err());
+        assert_eq!(task_definition(&name), None);
+    }
+
+    /// Needs administrator rights, which CI has. The task lives for a moment.
+    #[test]
+    fn a_task_can_be_registered_read_and_deleted() {
+        if !win::is_elevated() {
+            return;
+        }
+        let name = format!("Borderless-test-{}", std::process::id());
+        let exe = r"C:\Program Files\Borderless & Co\borderless.exe";
+        let registered = register_task(&name, &startup::task_xml(exe, &win::user_name()));
+        let definition = task_definition(&name);
+        let deleted = delete_task(&name);
+        registered.unwrap();
+        assert_eq!(startup::task_command(&definition.unwrap()).as_deref(), Some(exe));
+        assert_eq!(deleted, Ok(()));
+        assert_eq!(task_definition(&name), None);
+    }
 }

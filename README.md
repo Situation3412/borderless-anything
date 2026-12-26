@@ -19,7 +19,7 @@ It works from the outside with ordinary Windows calls. It doesn't inject anythin
 Borderless needs 64-bit Windows 10 or 11.
 
 1. Get the latest version from the [Releases page](https://github.com/Situation3412/borderless-anything/releases/latest):
-   - `borderless-x.y.z-setup.exe` installs it for your account, with a Start menu entry and an uninstaller.
+   - `borderless-x.y.z-setup.exe` installs it, with a Start menu entry and an uninstaller. Choose *Install for all users* if you want Borderless to start as administrator with Windows. Otherwise your own account is enough.
    - `borderless-x.y.z-windows-x64.zip` is portable: unzip it anywhere and run `borderless.exe`.
 2. **Windows may say it "protected your PC".** The app isn't code-signed, so SmartScreen doesn't recognize it. Choose **More info**, then **Run anyway**.
 
@@ -52,7 +52,7 @@ Borderless lives in the notification area. **Left-click** the icon for Settings,
 - The window is maximized. Un-maximize it, or turn off *Behavior → Ignore maximized windows*.
 - Another app uses the same hotkey. Pick a different one on the Hotkeys page.
 
-**"Couldn't change this game."** The game probably runs as administrator. Turn on *General → Run as administrator*.
+**"Couldn't change this game."** The game probably runs as administrator. Turn on *General → Run as administrator*. To have that at every sign-in, Borderless must be installed for all users.
 
 **"Won't stay borderless."** Some games put their title bar back every time, including Guild Wars 2 and Diablo IV. Borderless notices, restores the window and stops trying. This can't be fixed from outside the game.
 

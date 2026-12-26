@@ -45,9 +45,13 @@ A profile applies when a matching window appears, after a short delay. Games oft
 
 The black-out is a plain window of ours placed directly beneath the game, covering its monitor. It and the cursor lock are only active while the game is in front. They are released when you switch away, pause, restore, quit, or the game closes.
 
+## Starting with Windows
+
+Normal startup is an entry in the user's Run key. It's off until the user turns it on. If the entry disappears later, Borderless doesn't quietly write it back: someone may have removed it on purpose. Settings says it's gone and offers to restore it.
+
 ## Running as administrator
 
-A normal program can't change an administrator's window, so some games need Borderless elevated. Starting elevated without a prompt at every sign-in takes a Task Scheduler task. The task runs a copy in Program Files: if it ran an exe from, say, Downloads, any program could replace that file and be started as administrator.
+A normal program can't change an administrator's window, so some games need Borderless elevated. Starting elevated without a prompt at every sign-in takes a Task Scheduler task. If that task ran an exe from, say, Downloads, any program could replace the file and be started as administrator. So the task is only created when Borderless is installed for all users, in Program Files. The portable version can still be restarted as administrator by hand.
 
 ## What can't be done
 

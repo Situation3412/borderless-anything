@@ -44,7 +44,7 @@ export component GeneralPage inherits Page {
         }
         SettingRow {
             title: "Run as administrator";
-            description: "For games that run as administrator. When starting with Windows, Borderless installs a protected copy in Program Files. Windows asks for permission once, not at every sign-in.";
+            description: "For games that run as administrator. Doing this at every sign-in needs Borderless installed for all users. Windows then asks for permission once.";
             Switch {
                 accessible-label: "Run as administrator";
                 checked <=> Bridge.run-as-admin;
@@ -59,11 +59,11 @@ export component GeneralPage inherits Page {
                 clicked => { Bridge.restart-as-admin(); }
             }
         }
-        if Bridge.startup-needs-repair: SettingRow {
-            title: "The administrator startup copy needs updating";
-            description: "It's missing, unprotected or a different version from this one.";
+        if Bridge.startup-problem != "": SettingRow {
+            title: Bridge.startup-problem;
+            description: Bridge.startup-problem-detail;
             Button {
-                text: "Repair";
+                text: "Fix it";
                 clicked => { Bridge.repair-startup(); }
             }
         }

@@ -84,3 +84,5 @@ cargo mutants -p borderless-ui -f crates/ui/src/rows.rs -f crates/ui/src/keys.rs
 1. Set the version in `Cargo.toml` and `crates/app/res/borderless.rc`, and commit.
 2. Push a tag such as `v0.2.0`. The Release workflow builds the installer, zip and checksums into a **draft** release.
 3. Try the draft's files, then publish it.
+
+Only release files built by that workflow. It scans them with Microsoft Defender and stops if anything is flagged. If that happens, report the file to [Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission) as a false positive. Don't obfuscate or rearrange code to dodge a detection.
