@@ -31,6 +31,22 @@ pub fn code(key: &str) -> Option<Code> {
         _ if key.starts_with('F') && key.len() > 1 => {
             *FKEYS.get(key[1..].parse::<usize>().ok()?.checked_sub(1)?)?
         }
+        "NumAdd" => NumpadAdd,
+        "NumSubtract" => NumpadSubtract,
+        "NumMultiply" => NumpadMultiply,
+        "NumDivide" => NumpadDivide,
+        "NumDecimal" => NumpadDecimal,
+        "-" => Minus,
+        "=" => Equal,
+        "[" => BracketLeft,
+        "]" => BracketRight,
+        "\\" => Backslash,
+        ";" => Semicolon,
+        "'" => Quote,
+        "`" => Backquote,
+        "," => Comma,
+        "." => Period,
+        "/" => Slash,
         "Up" => ArrowUp,
         "Down" => ArrowDown,
         "Left" => ArrowLeft,

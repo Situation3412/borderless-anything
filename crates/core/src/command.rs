@@ -104,6 +104,9 @@ pub struct Cli {
     /// Elevated helper: create / delete the "run as administrator" logon task.
     pub install_task: bool,
     pub remove_task: bool,
+    /// Whose sign-in the task is for. The helper may run as someone else, when
+    /// a standard user types an administrator's password.
+    pub task_user: Option<String>,
     /// Wait for this process to exit first (restarting as administrator).
     pub after_pid: Option<u32>,
     pub command: Option<Command>,
@@ -133,6 +136,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
             "--autostart" => cli.autostart = true,
             "--install-task" => cli.install_task = true,
             "--remove-task" => cli.remove_task = true,
+            "--task-user" => cli.task_user = Some(value("--task-user")?),
             "--settings" => cli.command = Some(Command::ShowSettings),
             "--quit" => cli.command = Some(Command::Quit),
             "--after-pid" => {
@@ -164,6 +168,14 @@ mod tests {
 
     fn args(s: &str) -> Result<Cli, String> {
         parse_args(s.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn task_helper_arguments() {
+        let cli = args(r"--install-task --task-user PC\me").unwrap();
+        assert!(cli.install_task && !cli.remove_task);
+        assert_eq!(cli.task_user.as_deref(), Some(r"PC\me"));
+        assert!(args("--task-user").is_err());
     }
 
     #[test]

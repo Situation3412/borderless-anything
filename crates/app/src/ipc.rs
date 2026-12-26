@@ -10,9 +10,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, FindWindowExW, HWND_MESSAGE, MSGFLT_ALLOW,
-    RegisterClassExW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA,
-    WNDCLASSEXW,
+    ASFW_ANY, AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+    FindWindowExW, HWND_MESSAGE, MSGFLT_ALLOW, RegisterClassExW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA, WNDCLASSEXW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -93,6 +93,9 @@ pub fn send(instance: &str, cmd: &Command) -> bool {
     let class = class_name(instance);
     let text = cmd.encode();
     unsafe {
+        // We were just started by the user, so we may pass that right on: it
+        // lets the running instance bring its window to the front.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         let Ok(target) = FindWindowExW(Some(HWND_MESSAGE), None, &class, PCWSTR::null()) else {
             return false;
         };

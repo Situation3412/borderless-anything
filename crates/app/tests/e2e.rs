@@ -289,5 +289,61 @@ fn second_launch_without_arguments_talks_to_the_first() {
     assert!(app.logs().contains("ready"));
 }
 
+fn settings_window(pid: u32) -> Option<WindowId> {
+    Win32Api
+        .top_level_windows()
+        .into_iter()
+        .filter(|w| Win32Api.title(*w).as_deref() == Some("Borderless settings"))
+        .find(|w| {
+            let mut owner = 0;
+            let h = windows::Win32::Foundation::HWND(w.0 as *mut _);
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, Some(&mut owner));
+            }
+            owner == pid
+        })
+}
+
+#[test]
+fn opening_settings_again_brings_a_minimized_window_back() {
+    use borderless_core::platform::ShowState;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, ShowWindow};
+    let mut app = Instance::new("settings", &quiet_settings());
+    app.start();
+    let pid = app.child.as_ref().unwrap().id();
+    app.send(&["--settings"]);
+    wait_for("settings", || settings_window(pid).is_some());
+    let w = settings_window(pid).unwrap();
+    // Asked repeatedly: the window may still be finishing its own opening.
+    wait_for("minimized", || {
+        unsafe {
+            let _ = ShowWindow(windows::Win32::Foundation::HWND(w.0 as *mut _), SW_MINIMIZE);
+        }
+        Win32Api.show_state(w) == ShowState::Minimized
+    });
+    app.send(&["--settings"]);
+    wait_for("back from minimized", || Win32Api.show_state(w) == ShowState::Normal);
+}
+
+#[test]
+fn repeated_manual_use_is_counted_per_window() {
+    dpi();
+    let mut app = Instance::new("usage", &quiet_settings());
+    app.start();
+    let settings_file = app.dir.path().join("settings").join("settings.json");
+    let count = || settings::load(&settings_file).usage.first().map_or(0, |u| u.count);
+    for n in 1..=3 {
+        let win = TestWindow::new("Borderless e2e: usage");
+        for _ in 0..2 {
+            app.act("preset:1", win.id);
+            wait_for("borderless", || !framed(win.id));
+            app.act("preset:1", win.id);
+            wait_for("restored", || framed(win.id));
+        }
+        wait_for("the count", || count() == n);
+    }
+    assert!(settings::load(&settings_file).suggestion().is_some());
+}
+
 #[allow(dead_code)]
 fn unused(_: &Path, _: Rect) {}

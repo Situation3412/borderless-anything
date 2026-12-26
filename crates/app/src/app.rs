@@ -4,7 +4,9 @@
 //! Dispatcher.Invoke in WPF).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use borderless_core::command::Command;
 use borderless_core::platform::WindowApi;
@@ -18,7 +20,9 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::engine_thread::{self, EngineHandle, FromEngine, ToEngine};
 use crate::hotkeys::Hotkeys;
 use crate::paths::{self, Paths};
-use crate::{notify, startup_os, win};
+use crate::{notify, startup_os, update, win};
+
+const SETTINGS_TITLE: &str = "Borderless settings";
 
 pub struct App {
     paths: Paths,
@@ -33,6 +37,10 @@ pub struct App {
     sessions: RefCell<Vec<SessionSummary>>,
     paused: Cell<bool>,
     quitting: Cell<bool>,
+    /// The last window counted per program, so toggling one window back and
+    /// forth counts as one use.
+    counted: RefCell<HashMap<String, borderless_core::WindowId>>,
+    engine_restarts: Cell<u32>,
     _ipc: RefCell<Option<crate::ipc::Server>>,
 }
 
@@ -70,9 +78,11 @@ impl Host for AppHost {
             app.request(r);
         }
     }
+    fn numpad_key(&self) -> Option<&'static str> {
+        win::numpad_key()
+    }
     fn running_windows(&self) -> Vec<RunningWindow> {
         let api = Win32Api;
-        let own = std::process::id();
         let mut list: Vec<RunningWindow> = api
             .top_level_windows()
             .into_iter()
@@ -80,7 +90,6 @@ impl Host for AppHost {
             .filter_map(|w| {
                 let exe = api.process_name(w)?;
                 let title = api.title(w).filter(|t| !t.trim().is_empty())?;
-                let _ = own;
                 Some(RunningWindow { exe, title })
             })
             .filter(|r| !r.exe.eq_ignore_ascii_case("borderless.exe"))
@@ -91,6 +100,13 @@ impl Host for AppHost {
     }
 }
 
+fn start_engine(settings: &Settings, paths: &Paths) -> EngineHandle {
+    engine_thread::spawn(settings.clone(), paths.state_file(), paths.logs_dir(), |event| {
+        // Runs on the engine thread: hop over to the UI thread.
+        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_engine(event)));
+    })
+}
+
 impl App {
     pub fn start(paths: Paths, first_command: Option<Command>, autostart: bool) -> anyhow::Result<()> {
         let instance = paths::instance_name();
@@ -98,10 +114,7 @@ impl App {
         let settings = settings::load(&paths.settings_file());
         notify::register();
 
-        let engine = engine_thread::spawn(settings.clone(), paths.state_file(), paths.logs_dir(), |event| {
-            // Runs on the engine thread: hop over to the UI thread.
-            let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_engine(event)));
-        });
+        let engine = start_engine(&settings, &paths);
 
         let hotkeys = Hotkeys::new(|action| {
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.run_action(action, None)));
@@ -120,6 +133,8 @@ impl App {
             sessions: RefCell::default(),
             paused: Cell::new(false),
             quitting: Cell::new(false),
+            counted: RefCell::default(),
+            engine_restarts: Cell::new(0),
             _ipc: RefCell::new(None),
         });
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -128,6 +143,18 @@ impl App {
         app.register_hotkeys();
         *app._ipc.borrow_mut() = crate::ipc::serve(&app.instance, |cmd| with_app(|app| app.on_command(cmd)));
         app.sync_startup_quietly();
+        let taken: Vec<String> = app
+            .hotkey_failures
+            .borrow()
+            .iter()
+            .filter_map(|&i| app.settings.borrow().bindings.get(i).map(|b| b.hotkey.to_string()))
+            .collect();
+        if !taken.is_empty() {
+            app.notify(borderless_ui::messages::hotkeys_taken(&taken), Page::Hotkeys, &[]);
+        }
+        if app.settings.borrow().general.check_updates {
+            app.check_updates(true);
+        }
 
         if !app.settings.borrow().general.welcomed && !autostart {
             app.open_settings(Some(Page::General));
@@ -264,7 +291,9 @@ impl App {
             if let Some(p) = page {
                 ui.show_page(p);
             }
+            ui.window().window().set_minimized(false);
             let _ = ui.window().show();
+            win::focus_own_window(SETTINGS_TITLE);
             return;
         }
         let monitor = Win32Api
@@ -295,19 +324,89 @@ impl App {
         ui.window().window().on_close_requested(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_app(|app| {
-                    app.settings_ui.borrow_mut().take();
+                    // Two steps: dropping it calls back into us, which must
+                    // not find `settings_ui` still borrowed.
+                    let ui = app.settings_ui.borrow_mut().take();
+                    drop(ui);
                 })
             });
             slint::CloseRequestResponse::HideWindow
         });
         let _ = ui.window().show();
         *self.settings_ui.borrow_mut() = Some(ui);
+        win::focus_own_window(SETTINGS_TITLE);
+        self.check_startup_task();
+    }
+
+    /// Offer a repair if the elevated startup task runs an old, missing or
+    /// unprotected exe.
+    fn check_startup_task(&self) {
+        if !startup::desired(&self.settings.borrow().general).task {
+            return;
+        }
+        let name = self.startup_name();
+        std::thread::spawn(move || {
+            let broken = startup_os::task_needs_repair(&name);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    if let Some(ui) = app.settings_ui.borrow().as_ref() {
+                        ui.set_startup_needs_repair(broken);
+                    }
+                })
+            });
+        });
+    }
+
+    fn repair_startup(&self) {
+        let (name, elevated) = (self.startup_name(), self.elevated);
+        std::thread::spawn(move || {
+            let result = startup_os::apply(&name, &[Step::CreateTask], elevated);
+            let broken = startup_os::task_needs_repair(&name);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    if let Some(ui) = app.settings_ui.borrow().as_ref() {
+                        ui.set_startup_needs_repair(broken);
+                        ui.set_startup_status(&match result {
+                            Ok(()) => String::new(),
+                            Err(e) => format!("Couldn't repair the startup task: {e}."),
+                        });
+                    }
+                })
+            });
+        });
+    }
+
+    /// `quiet`: only speak up if there's something new.
+    fn check_updates(&self, quiet: bool) {
+        if let Some(ui) = self.settings_ui.borrow().as_ref() {
+            ui.set_update_status("Checking…", false);
+        }
+        std::thread::spawn(move || {
+            let answer = update::check(env!("CARGO_PKG_VERSION"));
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    if let Some(ui) = app.settings_ui.borrow().as_ref() {
+                        ui.set_update_status(&answer.text, answer.available);
+                    }
+                    if quiet && answer.available {
+                        app.notify(
+                            ("Borderless has an update".into(), answer.text.clone()),
+                            Page::About,
+                            &[("Open the download page", "release-page".into())],
+                        );
+                    }
+                })
+            });
+        });
     }
 
     fn request(self: &Rc<Self>, r: Request) {
         match r {
             Request::OpenSettingsFolder => win::open_folder(&self.paths.settings_dir),
             Request::OpenLogsFolder => win::open_folder(&self.paths.logs_dir()),
+            Request::RepairStartup => self.repair_startup(),
+            Request::CheckUpdates => self.check_updates(false),
+            Request::OpenReleasePage => win::open_url(update::RELEASES_PAGE),
             Request::RecordDiagnostics => self.engine.borrow().send(ToEngine::RecordDiag),
             Request::CaptureSpot(id) => {
                 self.engine.borrow().send(ToEngine::CaptureSpot(id));
@@ -330,10 +429,50 @@ impl App {
         }
     }
 
-    fn notify(&self, (title, body): (String, String)) {
+    /// Clicking the toast opens Settings on `page`.
+    fn notify(&self, (title, body): (String, String), page: Page, actions: &[(&str, String)]) {
         if self.settings.borrow().general.notifications {
-            notify::toast(&title, &body);
+            notify::toast(&title, &body, &format!("page:{}", page as i32), actions, |arg| {
+                let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_toast_click(&arg)));
+            });
         }
+    }
+
+    fn on_toast_click(self: &Rc<Self>, arg: &str) {
+        match arg.split_once(':') {
+            Some(("page", n)) => {
+                let pages =
+                    [Page::General, Page::Presets, Page::Hotkeys, Page::Behavior, Page::Apps, Page::About];
+                let page = n.parse::<usize>().ok().and_then(|i| pages.get(i).copied());
+                self.open_settings(page);
+            }
+            Some(("always", exe)) => self.update_settings(|s| s.accept_suggestion(exe)),
+            Some(("never", exe)) => self.update_settings(|s| s.decline_suggestion(exe)),
+            _ if arg == "release-page" => win::open_url(update::RELEASES_PAGE),
+            _ => {}
+        }
+    }
+
+    /// The engine thread died. Its windows are saved, so a new one picks
+    /// them up; give up if it keeps happening.
+    fn restart_engine(&self) {
+        let n = self.engine_restarts.get() + 1;
+        self.engine_restarts.set(n);
+        if n > 3 || self.quitting.get() {
+            tracing::error!("the engine keeps crashing; not restarting it");
+            self.notify(
+                (
+                    "Borderless stopped working".into(),
+                    "Restart it from the tray. The log has details.".into(),
+                ),
+                Page::About,
+                &[],
+            );
+            return;
+        }
+        tracing::warn!(n, "restarting the engine");
+        let engine = start_engine(&self.settings.borrow(), &self.paths);
+        *self.engine.borrow_mut() = engine;
     }
 
     fn on_engine(self: &Rc<Self>, event: FromEngine) {
@@ -354,7 +493,11 @@ impl App {
                     let id = *id;
                     self.update_settings(|s| s.mark_wont_stay(id));
                 }
-                self.notify(borderless_ui::messages::notice(&n, self.elevated));
+                let page = match n {
+                    Notice::AccessDenied { .. } => Page::General,
+                    Notice::WontStayBorderless { .. } => Page::Apps,
+                };
+                self.notify(borderless_ui::messages::notice(&n, self.elevated), page, &[]);
             }
             FromEngine::SaveProfile(info) => {
                 let mut name = String::new();
@@ -363,8 +506,28 @@ impl App {
                     name = s.profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
                     true
                 });
-                self.notify(borderless_ui::messages::profile_saved(&name));
+                self.notify(borderless_ui::messages::profile_saved(&name), Page::Apps, &[]);
             }
+            FromEngine::Skipped(exe, reason) => {
+                self.notify(borderless_ui::messages::skipped(&exe, reason), Page::Behavior, &[]);
+            }
+            FromEngine::Applied(exe, preset, w) => {
+                if self.counted.borrow_mut().insert(exe.to_lowercase(), w) == Some(w) {
+                    return;
+                }
+                let mut offer = false;
+                self.update_settings(|s| {
+                    let before = s.usage.clone();
+                    offer = s.note_manual_use(&exe, preset);
+                    s.usage != before
+                });
+                if offer {
+                    let actions =
+                        [("Yes, always", format!("always:{exe}")), ("No thanks", format!("never:{exe}"))];
+                    self.notify(borderless_ui::messages::suggest_profile(&exe), Page::Apps, &actions);
+                }
+            }
+            FromEngine::Crashed => self.restart_engine(),
             FromEngine::DiagStatus(text) => {
                 if let Some(ui) = self.settings_ui.borrow().as_ref() {
                     ui.set_diag_status(&text);
@@ -402,8 +565,12 @@ impl App {
         self.hotkeys.borrow_mut().suspend();
         let mut engine = self.engine.borrow_mut();
         engine.send(ToEngine::Shutdown { restore });
-        engine.join();
-        self.settings_ui.borrow_mut().take();
+        if !engine.join(Duration::from_secs(5)) {
+            // The process ends with the event loop, taking the thread along.
+            tracing::warn!("a window isn't responding; exiting anyway");
+        }
+        let ui = self.settings_ui.borrow_mut().take();
+        drop(ui);
         let _ = slint::quit_event_loop();
     }
 }

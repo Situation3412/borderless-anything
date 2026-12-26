@@ -23,6 +23,8 @@ mod single_instance;
 #[cfg(windows)]
 mod startup_os;
 #[cfg(windows)]
+mod update;
+#[cfg(windows)]
 mod win;
 
 #[cfg(windows)]
@@ -46,8 +48,12 @@ fn main() {
     // Elevated helper runs: create/delete the "run as administrator" task.
     if cli.install_task || cli.remove_task {
         let name = paths::startup_name(&paths::instance_name());
-        let result =
-            if cli.install_task { startup_os::create_task(&name) } else { startup_os::delete_task(&name) };
+        let user = cli.task_user.unwrap_or_else(win::user_name);
+        let result = if cli.install_task {
+            startup_os::create_task(&name, &user)
+        } else {
+            startup_os::delete_task(&name)
+        };
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
 
@@ -96,9 +102,19 @@ fn main() {
 #[cfg(windows)]
 fn init_logging(dir: &std::path::Path) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     std::fs::create_dir_all(dir).ok()?;
-    let (writer, guard) =
-        tracing_appender::non_blocking(tracing_appender::rolling::daily(dir, "borderless.log"));
+    let file = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("borderless.log")
+        .max_log_files(14)
+        .build(dir)
+        .ok()?;
+    let (writer, guard) = tracing_appender::non_blocking(file);
     let level = if cfg!(debug_assertions) { tracing::Level::DEBUG } else { tracing::Level::INFO };
     tracing_subscriber::fmt().with_writer(writer).with_ansi(false).with_max_level(level).init();
+    // Without a console a crash would otherwise leave no trace.
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        tracing::error!(thread = thread.name().unwrap_or("?"), "crashed: {info}");
+    }));
     Some(guard)
 }

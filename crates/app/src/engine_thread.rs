@@ -7,14 +7,14 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use borderless_core::diag::Recorder;
 use borderless_core::platform::WindowApi;
 use borderless_core::platform::win32::Win32Api;
 use borderless_core::settings::{Action, PresetId, Settings};
 use borderless_core::styler;
-use borderless_core::{Engine, Notice, Outcome, Rect, SessionSummary, WindowId, WindowInfo};
+use borderless_core::{Engine, Notice, Outcome, Rect, SessionSummary, Skip, WindowId, WindowInfo};
 use crossbeam_channel::{Receiver, Sender};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -47,6 +47,12 @@ pub enum FromEngine {
     SaveProfile(WindowInfo),
     DiagStatus(String),
     SpotCaptured(PresetId, Rect),
+    /// The user made a window borderless with this preset.
+    Applied(String, PresetId, WindowId),
+    /// An action did nothing, and why.
+    Skipped(Option<String>, Skip),
+    /// The engine died (it's in the log). Open windows are in the state file.
+    Crashed,
 }
 
 pub struct EngineHandle {
@@ -62,10 +68,19 @@ impl EngineHandle {
         let _ = unsafe { PostThreadMessageW(self.thread_id, WM_APP, WPARAM(0), LPARAM(0)) };
     }
 
-    pub fn join(&mut self) {
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
+    /// Wait for the engine to finish, but not forever: a hung game can block
+    /// it. False if it was still busy.
+    pub fn join(&mut self, timeout: Duration) -> bool {
+        let Some(j) = self.join.take() else { return true };
+        let deadline = Instant::now() + timeout;
+        while !j.is_finished() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        let _ = j.join();
+        true
     }
 }
 
@@ -128,11 +143,32 @@ pub fn spawn(
                 let _ = PeekMessageW(&mut msg, None, WM_APP, WM_APP, PM_NOREMOVE);
             }
             let _ = id_tx.send(unsafe { GetCurrentThreadId() });
-            run(settings, state_path, logs_dir, rx, emit);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(settings, state_path, logs_dir, rx, &emit);
+            }));
+            if result.is_err() {
+                Win32Api.clip_cursor(None); // never leave the mouse trapped
+                emit(FromEngine::Crashed);
+            }
         })
         .expect("couldn't start the engine thread");
     let thread_id = id_rx.recv().expect("engine thread died at startup");
     EngineHandle { tx, thread_id, join: Some(join) }
+}
+
+/// Keep the ten newest recordings (their names sort by time).
+fn prune_recordings(dir: &std::path::Path) {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("window-recording-")))
+        .collect();
+    files.sort();
+    for f in files.iter().rev().skip(10) {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 fn run(
@@ -214,6 +250,14 @@ fn run(
                 ToEngine::Run(action, target) => {
                     let target = target.or_else(|| Win32Api.foreground());
                     match engine.run(action, target) {
+                        Outcome::Applied => {
+                            if let (Action::TogglePreset { preset }, Some(w)) = (action, target)
+                                && let Some(exe) = Win32Api.process_name(w)
+                            {
+                                emit(FromEngine::Applied(exe, preset, w));
+                            }
+                        }
+                        Outcome::Skipped { exe, reason } => emit(FromEngine::Skipped(exe, reason)),
                         Outcome::Failed(n) => emit(FromEngine::Notice(n)),
                         Outcome::SaveProfile(info) => emit(FromEngine::SaveProfile(info)),
                         outcome => tracing::debug!(?action, ?outcome, "action"),
@@ -288,6 +332,7 @@ fn run(
                         Err(e) => format!("Couldn't save the recording: {e}"),
                     };
                     emit(FromEngine::DiagStatus(status));
+                    prune_recordings(&logs_dir);
                     None
                 }
             }

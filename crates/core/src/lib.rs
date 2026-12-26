@@ -15,6 +15,7 @@ pub mod settings;
 pub mod startup;
 pub mod store;
 pub mod styler;
+pub mod update;
 
 pub use engine::{Engine, Notice, Outcome, SessionSummary, Skip, WindowInfo};
 pub use geom::Rect;

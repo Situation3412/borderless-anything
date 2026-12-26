@@ -6,12 +6,23 @@ use std::path::Path;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_SYNCHRONIZE,
     WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW};
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW, SW_HIDE, SW_SHOWNORMAL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VIRTUAL_KEY, VK_ADD, VK_DECIMAL, VK_DIVIDE, VK_MULTIPLY, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2,
+    VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_SUBTRACT,
+};
+use windows::Win32::UI::Shell::{
+    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS,
+    SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetWindowThreadProcessId, MB_ICONWARNING, MB_OK, MessageBoxW, SW_HIDE, SW_SHOWNORMAL,
+    SetForegroundWindow,
+};
 use windows::core::{HSTRING, PCWSTR, w};
 
 pub fn is_elevated() -> bool {
@@ -88,6 +99,67 @@ pub fn open_folder(path: &Path) {
     unsafe {
         ShellExecuteW(None, w!("open"), &p, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
+}
+
+pub fn open_url(url: &str) {
+    let url = HSTRING::from(url);
+    unsafe {
+        ShellExecuteW(None, w!("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+/// Bring one of our own windows to the front.
+pub fn focus_own_window(title: &str) {
+    let title = HSTRING::from(title);
+    let own = std::process::id();
+    let mut after = None;
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, after, PCWSTR::null(), &title) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == own {
+                let _ = SetForegroundWindow(h);
+                return;
+            }
+            after = Some(h);
+        }
+    }
+}
+
+/// The numpad key held right now, if any.
+pub fn numpad_key() -> Option<&'static str> {
+    const KEYS: [(VIRTUAL_KEY, &str); 15] = [
+        (VK_NUMPAD0, "Num0"),
+        (VK_NUMPAD1, "Num1"),
+        (VK_NUMPAD2, "Num2"),
+        (VK_NUMPAD3, "Num3"),
+        (VK_NUMPAD4, "Num4"),
+        (VK_NUMPAD5, "Num5"),
+        (VK_NUMPAD6, "Num6"),
+        (VK_NUMPAD7, "Num7"),
+        (VK_NUMPAD8, "Num8"),
+        (VK_NUMPAD9, "Num9"),
+        (VK_ADD, "NumAdd"),
+        (VK_SUBTRACT, "NumSubtract"),
+        (VK_MULTIPLY, "NumMultiply"),
+        (VK_DIVIDE, "NumDivide"),
+        (VK_DECIMAL, "NumDecimal"),
+    ];
+    KEYS.iter().find(|(vk, _)| unsafe { GetKeyState(vk.0.into()) } < 0).map(|(_, name)| *name)
+}
+
+/// The Program Files folders, from Windows itself rather than environment
+/// variables, which any program can change for the user.
+pub fn program_files() -> Vec<String> {
+    [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
+        .iter()
+        .filter_map(|id| unsafe {
+            let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            s
+        })
+        .collect()
 }
 
 /// DOMAIN\user, for the logon task.

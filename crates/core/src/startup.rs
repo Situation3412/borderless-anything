@@ -59,6 +59,31 @@ pub fn run_command(exe: &str) -> String {
     format!("\"{exe}\" {AUTOSTART_ARG}")
 }
 
+/// Whether `path` is somewhere below `folder` (Windows paths, any case).
+fn is_below(path: &str, folder: &str) -> bool {
+    let (path, folder) = (path.to_lowercase(), folder.trim_end_matches('\\').to_lowercase());
+    !folder.is_empty()
+        && !path.split('\\').any(|part| part == "..")
+        && path.strip_prefix(&folder).is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// The exe the elevated task should run. It must sit where only an
+/// administrator can replace it, or any program could swap it and be
+/// started elevated at the next sign-in. If we're not already in a Program
+/// Files folder, that means a copy of us in the first one.
+pub fn task_exe(current_exe: &str, program_files: &[String]) -> String {
+    if program_files.iter().any(|f| is_below(current_exe, f)) {
+        return current_exe.to_owned();
+    }
+    let root = program_files.first().map_or(r"C:\Program Files", |f| f.trim_end_matches('\\'));
+    format!(r"{root}\Borderless\borderless.exe")
+}
+
+/// Whether an existing task definition (from `schtasks /XML`) runs `exe`.
+pub fn task_runs(task_xml: &str, exe: &str) -> bool {
+    task_xml.to_lowercase().contains(&format!("<command>{}</command>", xml_escape(exe).to_lowercase()))
+}
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -146,6 +171,27 @@ mod tests {
         assert!(Step::DeleteTask.needs_elevation());
         assert!(!Step::AddRunKey.needs_elevation());
         assert!(!Step::RemoveRunKey.needs_elevation());
+    }
+
+    #[test]
+    fn the_task_runs_a_protected_exe() {
+        let roots = [r"C:\Program Files".to_string(), r"C:\Program Files (x86)\".to_string()];
+        let copy = r"C:\Program Files\Borderless\borderless.exe";
+        assert_eq!(task_exe(r"C:\Users\me\Downloads\borderless.exe", &roots), copy);
+        assert_eq!(task_exe(r"C:\Program Files Evil\b.exe", &roots), copy);
+        assert_eq!(task_exe(r"C:\Program Files\..\Users\me\b.exe", &roots), copy);
+        assert_eq!(task_exe(r"c:\program files\Mine\b.exe", &roots), r"c:\program files\Mine\b.exe");
+        assert_eq!(task_exe(r"C:\Program Files (x86)\b.exe", &roots), r"C:\Program Files (x86)\b.exe");
+        assert_eq!(task_exe(r"D:\b.exe", &[]), copy);
+        assert_eq!(task_exe(r"\b.exe", &[String::new()]), r"\Borderless\borderless.exe");
+    }
+
+    #[test]
+    fn task_definitions_are_checked_for_their_exe() {
+        let xml = task_xml(r"C:\A & B\b.exe", "me");
+        assert!(task_runs(&xml, r"c:\a & b\B.exe"));
+        assert!(!task_runs(&xml, r"C:\A & B\other.exe"));
+        assert!(!task_runs("", "b.exe"));
     }
 
     #[test]
