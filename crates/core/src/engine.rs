@@ -2,14 +2,14 @@
 //! tick, give-up, profiles, extras (always on top, cursor lock, black-out)
 //! and persistence. Time is passed in (milliseconds) so tests can control it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::geom::Rect;
 use crate::geometry::{self, Monitor};
 use crate::platform::{ApiError, ShowState, WindowApi, WindowId, style};
 use crate::session::Session;
-use crate::settings::{Action, Preset, PresetId, ProfileId, Settings, SizeMode};
+use crate::settings::{Action, Preset, PresetId, Profile, ProfileId, Settings, SizeMode};
 use crate::store;
 use crate::styler;
 
@@ -20,6 +20,20 @@ pub enum Notice {
     AccessDenied { exe: Option<String> },
     /// The game kept re-adding its title bar, so we put it back to normal.
     WontStayBorderless { exe: Option<String>, profile: Option<ProfileId> },
+}
+
+/// Why a hotkey did nothing. Shown to the user, since otherwise it looks broken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    /// On the excluded-apps list.
+    Excluded,
+    /// No title bar to remove (already borderless, or exclusive fullscreen).
+    NoTitleBar,
+    Maximized,
+    Minimized,
+    /// Cursor lock only works on windows we made borderless.
+    NotBorderless,
+    OneMonitor,
 }
 
 /// What a window looks like, for creating an app profile from it.
@@ -42,9 +56,13 @@ pub enum Outcome {
     Restored,
     /// The action ran (restore all, pause, always on top, ...).
     Done,
-    /// Nothing to do: excluded, already borderless on its own, minimized,
-    /// maximized, gone, unknown preset, ...
+    /// Nothing to do: no such window or preset.
     Ignored,
+    /// Deliberately left alone, for a reason worth telling the user.
+    Skipped {
+        exe: Option<String>,
+        reason: Skip,
+    },
     Failed(Notice),
     /// "Save the active window as an app profile": the caller owns the settings.
     SaveProfile(WindowInfo),
@@ -58,13 +76,18 @@ pub struct SessionSummary {
     pub preset: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct Pending {
     window: WindowId,
-    profile: ProfileId,
-    preset: PresetId,
     due_ms: u64,
+    /// Keep retrying until then if the window isn't ready yet.
+    until_ms: u64,
 }
+
+/// Games often open a bare window first and add the frame or the final title
+/// later, so a profile that can't apply yet is retried for a while.
+const RETRY_EVERY_MS: u64 = 500;
+const RETRY_FOR_MS: u64 = 15_000;
 
 pub struct Engine<A: WindowApi> {
     api: A,
@@ -73,6 +96,14 @@ pub struct Engine<A: WindowApi> {
     state_path: Option<PathBuf>,
     paused: bool,
     pending: Vec<Pending>,
+    /// Windows the user restored (or that fought back): profiles leave them
+    /// alone until they close or the profile is switched on again.
+    dismissed: BTreeSet<WindowId>,
+    /// Check every open window against the profiles on the next tick.
+    rescan: bool,
+    /// When `tick` last ran. The watcher's schedule hangs off this, so other
+    /// wake-ups (window events, a recording) can't keep pushing it back.
+    last_tick_ms: u64,
     /// The window we've confined the cursor to.
     clipped: Option<WindowId>,
 }
@@ -90,8 +121,18 @@ impl<A: WindowApi> Engine<A> {
                 }
             }
         }
-        let mut engine =
-            Self { api, settings, sessions, state_path, paused: false, pending: Vec::new(), clipped: None };
+        let mut engine = Self {
+            api,
+            settings,
+            sessions,
+            state_path,
+            paused: false,
+            pending: Vec::new(),
+            dismissed: BTreeSet::new(),
+            rescan: false,
+            last_tick_ms: 0,
+            clipped: None,
+        };
         engine.persist();
         engine.refresh_extras();
         engine
@@ -140,10 +181,24 @@ impl<A: WindowApi> Engine<A> {
     /// New settings from the UI. Borderless windows whose preset was edited
     /// pick up the change straight away.
     pub fn set_settings(&mut self, settings: Settings) {
-        self.settings = settings;
-        self.pending.retain(|p| {
-            self.settings.profiles.iter().any(|x| x.id == p.profile && x.auto_apply && !x.wont_stay)
-        });
+        let old = std::mem::replace(&mut self.settings, settings);
+        // Profiles just added or switched on apply to games already running,
+        // even ones restored by hand earlier.
+        let switched_on: Vec<String> = self
+            .settings
+            .profiles
+            .iter()
+            .filter(|p| p.is_active() && !old.profiles.iter().any(|o| o.id == p.id && o.is_active()))
+            .map(|p| p.exe.clone())
+            .collect();
+        if !switched_on.is_empty() {
+            let api = &self.api;
+            self.dismissed.retain(|w| {
+                let exe = api.process_name(*w).unwrap_or_default();
+                !switched_on.iter().any(|x| x.eq_ignore_ascii_case(&exe))
+            });
+            self.rescan = !self.paused;
+        }
         let edited: Vec<(WindowId, Preset)> = self
             .sessions
             .values()
@@ -207,19 +262,22 @@ impl<A: WindowApi> Engine<A> {
 
     fn apply_new(&mut self, w: WindowId, preset: Preset, profile: Option<ProfileId>) -> Outcome {
         let exe = self.api.process_name(w);
+        let skipped = |reason| Outcome::Skipped { exe: exe.clone(), reason };
         if self.settings.behavior.is_excluded(exe.as_deref()) {
-            return Outcome::Ignored;
+            return skipped(Skip::Excluded);
         }
         match self.api.style(w) {
             Ok(s) if s & style::WS_CAPTION != 0 => {}
-            _ => return Outcome::Ignored,
+            Ok(_) => return skipped(Skip::NoTitleBar),
+            Err(_) => return Outcome::Ignored,
         }
         match self.api.show_state(w) {
             ShowState::Normal => {}
             ShowState::Maximized if !self.settings.behavior.ignore_maximized => {
                 self.api.restore_show_state(w);
             }
-            _ => return Outcome::Ignored,
+            ShowState::Maximized => return skipped(Skip::Maximized),
+            ShowState::Minimized => return skipped(Skip::Minimized),
         }
         let Ok(original) = styler::snapshot(&self.api, w) else {
             return Outcome::Ignored;
@@ -250,6 +308,7 @@ impl<A: WindowApi> Engine<A> {
         }
         tracing::info!(window = %w, ?exe, preset = %session.preset.name, "made borderless");
         self.sessions.insert(w, session);
+        self.dismissed.remove(&w);
         self.persist();
         self.refresh_extras();
         Outcome::Applied
@@ -284,6 +343,11 @@ impl<A: WindowApi> Engine<A> {
         let Some(session) = self.sessions.remove(&w) else {
             return false;
         };
+        // Games re-show their windows all the time (alt-tab, loading screens);
+        // that mustn't undo a restore.
+        let api = &self.api;
+        self.dismissed.retain(|w| api.is_window(*w));
+        self.dismissed.insert(w);
         if let Some(c) = session.curtain {
             self.api.destroy_curtain(c);
         }
@@ -319,9 +383,9 @@ impl<A: WindowApi> Engine<A> {
     /// Paused: no watcher, no auto-apply, cursor released, curtains hidden.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
-        if paused {
-            self.pending.clear();
-        }
+        self.pending.clear();
+        // On resuming, pick up games that started meanwhile.
+        self.rescan = !paused;
         self.refresh_extras();
     }
 
@@ -344,7 +408,7 @@ impl<A: WindowApi> Engine<A> {
 
     fn toggle_cursor_lock(&mut self, w: WindowId) -> Outcome {
         let Some(s) = self.sessions.get_mut(&w) else {
-            return Outcome::Ignored;
+            return Outcome::Skipped { exe: self.api.process_name(w), reason: Skip::NotBorderless };
         };
         s.lock_cursor = !s.lock_cursor;
         self.persist();
@@ -357,7 +421,7 @@ impl<A: WindowApi> Engine<A> {
             return Outcome::Ignored;
         };
         let Some(next) = geometry::next_monitor(&self.api.monitors(), current) else {
-            return Outcome::Ignored;
+            return Outcome::Skipped { exe: self.api.process_name(w), reason: Skip::OneMonitor };
         };
         if let Some(s) = self.sessions.get_mut(&w) {
             s.footprint = match s.preset.size {
@@ -416,28 +480,62 @@ impl<A: WindowApi> Engine<A> {
     /// A window appeared (or the app just started and found it). If an app
     /// profile matches, schedule its preset after the profile's delay.
     pub fn window_shown(&mut self, w: WindowId, now_ms: u64) {
-        if self.paused || self.sessions.contains_key(&w) || self.pending.iter().any(|p| p.window == w) {
+        if self.paused
+            || self.sessions.contains_key(&w)
+            || self.dismissed.contains(&w)
+            || self.pending.iter().any(|p| p.window == w)
+        {
             return;
         }
         let exe = self.api.process_name(w);
         if self.settings.behavior.is_excluded(exe.as_deref()) {
             return;
         }
-        let class = self.api.class_name(w);
-        let title = self.api.title(w);
-        let Some(profile) = self.settings.profile_for(exe.as_deref(), class.as_deref(), title.as_deref())
-        else {
-            return;
+        let profile = match self.matching_profile(w) {
+            Some(p) if p.is_active() => p,
+            Some(_) => return,
+            // The title may not be set yet: the program alone is enough to
+            // schedule a look, and the full match is checked again then.
+            None => match self.settings.active_profile_for_exe(exe.as_deref()) {
+                Some(p) => p,
+                None => return,
+            },
         };
-        if !profile.auto_apply || profile.wont_stay {
-            return;
+        let due_ms = now_ms + u64::from(profile.delay_ms);
+        self.pending.push(Pending { window: w, due_ms, until_ms: due_ms + RETRY_FOR_MS });
+    }
+
+    fn matching_profile(&self, w: WindowId) -> Option<&Profile> {
+        let (exe, class, title) = (self.api.process_name(w), self.api.class_name(w), self.api.title(w));
+        self.settings.profile_for(exe.as_deref(), class.as_deref(), title.as_deref())
+    }
+
+    /// Apply the matching profile now. False if the window isn't ready yet.
+    fn auto_apply(&mut self, w: WindowId, notices: &mut Vec<Notice>) -> bool {
+        // (Pausing clears pending applies.)
+        if self.sessions.contains_key(&w) || self.dismissed.contains(&w) || !self.api.is_window(w) {
+            return true;
         }
-        self.pending.push(Pending {
-            window: w,
-            profile: profile.id,
-            preset: profile.preset,
-            due_ms: now_ms + u64::from(profile.delay_ms),
-        });
+        let (profile, preset) = match self.matching_profile(w) {
+            Some(p) if p.is_active() => (p.id, p.preset),
+            Some(_) => return true,
+            None => {
+                // Still worth waiting for, unless its profile was removed.
+                let exe = self.api.process_name(w);
+                return self.settings.active_profile_for_exe(exe.as_deref()).is_none();
+            }
+        };
+        let Some(preset) = self.settings.preset(preset).cloned() else {
+            return true;
+        };
+        match self.apply_new(w, preset, Some(profile)) {
+            Outcome::Skipped { reason: Skip::NoTitleBar | Skip::Maximized | Skip::Minimized, .. } => false,
+            Outcome::Failed(n) => {
+                notices.push(n);
+                true
+            }
+            _ => true,
+        }
     }
 
     /// Check every existing window against the profiles (at startup).
@@ -449,8 +547,11 @@ impl<A: WindowApi> Engine<A> {
 
     /// When the engine next needs `tick`, if at all.
     pub fn next_wakeup(&self, now_ms: u64) -> Option<u64> {
-        let watching =
-            (!self.sessions.is_empty()).then(|| now_ms + u64::from(self.settings.behavior.interval_ms));
+        if self.rescan {
+            return Some(now_ms);
+        }
+        let watching = (!self.sessions.is_empty())
+            .then(|| self.last_tick_ms + u64::from(self.settings.behavior.interval_ms));
         let pending = self.pending.iter().map(|p| p.due_ms).min();
         watching.into_iter().chain(pending).min()
     }
@@ -460,6 +561,10 @@ impl<A: WindowApi> Engine<A> {
     pub fn tick(&mut self, now_ms: u64) -> Vec<Notice> {
         let mut notices = Vec::new();
         let mut changed = false;
+        self.last_tick_ms = now_ms;
+        if std::mem::take(&mut self.rescan) {
+            self.scan_existing(now_ms);
+        }
 
         // Forget windows that closed.
         let api = &self.api;
@@ -478,14 +583,8 @@ impl<A: WindowApi> Engine<A> {
         let (due, later): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|p| p.due_ms <= now_ms);
         self.pending = later;
         for p in due {
-            // (Pausing clears pending applies; apply_new ignores closed windows.)
-            if self.sessions.contains_key(&p.window) {
-                continue;
-            }
-            if let Some(preset) = self.settings.preset(p.preset).cloned()
-                && let Outcome::Failed(n) = self.apply_new(p.window, preset, Some(p.profile))
-            {
-                notices.push(n);
+            if !self.auto_apply(p.window, &mut notices) && now_ms < p.until_ms {
+                self.pending.push(Pending { due_ms: now_ms + RETRY_EVERY_MS, ..p });
             }
         }
 

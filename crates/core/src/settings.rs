@@ -23,7 +23,24 @@ pub struct Settings {
     pub presets: Vec<Preset>,
     pub bindings: Vec<Binding>,
     pub profiles: Vec<Profile>,
+    /// Games made borderless by hand, to offer a profile for the regulars.
+    pub usage: Vec<Usage>,
 }
+
+/// How often one program was made borderless by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub exe: String,
+    /// The preset used last.
+    pub preset: PresetId,
+    pub count: u32,
+    /// The user said no; don't offer again.
+    #[serde(default)]
+    pub declined: bool,
+}
+
+/// Offer a profile once a program has been made borderless this often.
+pub const SUGGEST_AFTER: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +51,8 @@ pub struct General {
     pub restore_on_exit: bool,
     /// The first-run banner has been dismissed.
     pub welcomed: bool,
+    /// Ask GitHub for a newer release at startup. Off unless the user wants it.
+    pub check_updates: bool,
 }
 
 impl Default for General {
@@ -44,6 +63,7 @@ impl Default for General {
             notifications: true,
             restore_on_exit: true,
             welcomed: false,
+            check_updates: false,
         }
     }
 }
@@ -283,6 +303,22 @@ pub const KEY_NAMES: &[&str] = &[
     "Num7",
     "Num8",
     "Num9",
+    "NumAdd",
+    "NumSubtract",
+    "NumMultiply",
+    "NumDivide",
+    "NumDecimal",
+    "-",
+    "=",
+    "[",
+    "]",
+    "\\",
+    ";",
+    "'",
+    "`",
+    ",",
+    ".",
+    "/",
     "Up",
     "Down",
     "Left",
@@ -391,6 +427,11 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Whether it applies by itself.
+    pub fn is_active(&self) -> bool {
+        self.auto_apply && !self.wont_stay
+    }
+
     pub fn matches(&self, exe: Option<&str>, class: Option<&str>, title: Option<&str>) -> bool {
         fn contains(hay: Option<&str>, needle: &Option<String>) -> bool {
             match needle.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
@@ -429,6 +470,7 @@ impl Default for Settings {
             ],
             presets: vec![borderless, fullscreen, centered],
             profiles: Vec::new(),
+            usage: Vec::new(),
         }
     }
 }
@@ -462,6 +504,54 @@ impl Settings {
         title: Option<&str>,
     ) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.matches(exe, class, title))
+    }
+
+    /// An active profile for this program, whatever its class and title filters say.
+    pub fn active_profile_for_exe(&self, exe: Option<&str>) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.is_active() && exe.is_some_and(|e| e.eq_ignore_ascii_case(&p.exe)))
+    }
+
+    /// Count a window made borderless by hand. True when it's time to offer
+    /// a profile (once; the Apps page keeps showing the offer after that).
+    pub fn note_manual_use(&mut self, exe: &str, preset: PresetId) -> bool {
+        if self.profiles.iter().any(|p| p.exe.eq_ignore_ascii_case(exe)) {
+            return false;
+        }
+        let i = self.usage.iter().position(|u| u.exe.eq_ignore_ascii_case(exe)).unwrap_or_else(|| {
+            self.usage.push(Usage { exe: exe.to_owned(), preset, count: 0, declined: false });
+            self.usage.len() - 1
+        });
+        let u = &mut self.usage[i];
+        u.preset = preset;
+        u.count = u.count.saturating_add(1);
+        !u.declined && u.count == SUGGEST_AFTER
+    }
+
+    /// The program to offer a profile for, if any.
+    pub fn suggestion(&self) -> Option<&Usage> {
+        self.usage.iter().filter(|u| !u.declined && u.count >= SUGGEST_AFTER).max_by_key(|u| u.count)
+    }
+
+    /// Turn a suggestion into a profile. False if it's no longer on offer.
+    pub fn accept_suggestion(&mut self, exe: &str) -> bool {
+        let Some(u) = self.usage.iter().find(|u| u.exe.eq_ignore_ascii_case(exe)).cloned() else {
+            return false;
+        };
+        self.upsert_profile(&crate::engine::WindowInfo {
+            exe: u.exe,
+            class: None,
+            title: None,
+            preset: Some(u.preset),
+            rect: Rect::default(),
+        });
+        true
+    }
+
+    pub fn decline_suggestion(&mut self, exe: &str) -> bool {
+        match self.usage.iter_mut().find(|u| u.exe.eq_ignore_ascii_case(exe)) {
+            Some(u) => !std::mem::replace(&mut u.declined, true),
+            None => false,
+        }
     }
 
     /// Bindings and profiles that use a preset (shown before deleting it).
@@ -500,6 +590,7 @@ impl Settings {
     /// Create or update the profile for a window ("save the active window as
     /// an app profile"). Uses the window's current preset, else the first one.
     pub fn upsert_profile(&mut self, info: &crate::engine::WindowInfo) -> ProfileId {
+        self.usage.retain(|u| !u.exe.eq_ignore_ascii_case(&info.exe));
         let preset = info.preset.filter(|id| self.preset(*id).is_some()).unwrap_or(self.presets[0].id);
         if let Some(p) = self.profiles.iter_mut().find(|p| p.exe.eq_ignore_ascii_case(&info.exe)) {
             p.preset = preset;
@@ -648,6 +739,8 @@ mod tests {
         assert_eq!(hk.to_string(), "Shift+Win+F5");
         assert_eq!("Control+Alt+num3".parse::<Hotkey>().unwrap().to_string(), "Ctrl+Alt+Num3");
         assert_eq!("Ctrl+Alt+Shift+Win+X".parse::<Hotkey>().unwrap().to_string(), "Ctrl+Alt+Shift+Win+X");
+        assert_eq!("ctrl+alt+-".parse::<Hotkey>().unwrap().to_string(), "Ctrl+Alt+-");
+        assert_eq!("Ctrl+numadd".parse::<Hotkey>().unwrap().to_string(), "Ctrl+NumAdd");
         assert!("Ctrl+Hyper+F".parse::<Hotkey>().is_err());
         assert!("Ctrl+Alt+Banana".parse::<Hotkey>().is_err());
         assert!("".parse::<Hotkey>().is_err());
@@ -865,5 +958,54 @@ mod tests {
         assert_eq!(Corners::Rounded.preference(), CornerPreference::Round);
         assert_eq!(Corners::Small.preference(), CornerPreference::RoundSmall);
         assert_eq!(Corners::Square.preference(), CornerPreference::DoNotRound);
+    }
+
+    #[test]
+    fn regulars_get_a_profile_suggestion_once() {
+        let mut s = Settings::default();
+        assert!(!s.note_manual_use("Wow.exe", PresetId(1)));
+        assert!(!s.note_manual_use("wow.EXE", PresetId(1)));
+        assert_eq!(s.suggestion(), None);
+        assert!(s.note_manual_use("Wow.exe", PresetId(2)), "third time");
+        assert!(!s.note_manual_use("Wow.exe", PresetId(2)), "only offered once");
+        for _ in 0..3 {
+            s.note_manual_use("poe.exe", PresetId(1));
+        }
+        let u = s.suggestion().unwrap();
+        assert_eq!((u.exe.as_str(), u.count, u.preset), ("Wow.exe", 4, PresetId(2)), "the most used");
+
+        assert!(s.accept_suggestion("WOW.exe"));
+        assert_eq!((s.profiles[0].exe.as_str(), s.profiles[0].preset), ("Wow.exe", PresetId(2)));
+        assert_eq!(s.profiles[0].name, "Wow");
+        assert!(s.profiles[0].is_active());
+        assert!(!s.accept_suggestion("Wow.exe"), "used up");
+        assert!(!s.note_manual_use("wow.exe", PresetId(1)), "it has a profile now");
+        assert_eq!(s.suggestion().unwrap().exe, "poe.exe");
+
+        assert!(s.decline_suggestion("POE.exe"));
+        assert!(!s.decline_suggestion("poe.exe"), "already declined");
+        assert!(!s.decline_suggestion("nope.exe"));
+        assert_eq!(s.suggestion(), None);
+
+        s.usage.clear();
+        s.note_manual_use("x.exe", PresetId(1));
+        assert!(s.decline_suggestion("x.exe"));
+        assert!(!s.note_manual_use("x.exe", PresetId(1)));
+        assert!(!s.note_manual_use("x.exe", PresetId(1)), "declined early: never offered");
+    }
+
+    #[test]
+    fn active_profiles_by_program() {
+        let mut s = Settings::default();
+        s.note_manual_use("a.exe", PresetId(1));
+        assert!(s.accept_suggestion("a.exe"));
+        assert!(s.active_profile_for_exe(Some("A.EXE")).is_some());
+        assert!(s.active_profile_for_exe(Some("b.exe")).is_none());
+        assert!(s.active_profile_for_exe(None).is_none());
+        s.profiles[0].wont_stay = true;
+        assert!(s.active_profile_for_exe(Some("a.exe")).is_none());
+        s.profiles[0].wont_stay = false;
+        s.profiles[0].auto_apply = false;
+        assert!(s.active_profile_for_exe(Some("a.exe")).is_none());
     }
 }

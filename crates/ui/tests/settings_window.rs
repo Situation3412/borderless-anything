@@ -22,6 +22,7 @@ struct RecordingHost {
     captures: RefCell<Vec<bool>>,
     requests: RefCell<Vec<Request>>,
     windows: RefCell<Vec<RunningWindow>>,
+    numpad: std::cell::Cell<Option<&'static str>>,
 }
 
 impl Host for RecordingHost {
@@ -36,6 +37,9 @@ impl Host for RecordingHost {
     }
     fn running_windows(&self) -> Vec<RunningWindow> {
         self.windows.borrow().clone()
+    }
+    fn numpad_key(&self) -> Option<&'static str> {
+        self.numpad.get()
     }
 }
 
@@ -122,6 +126,10 @@ fn settings_window_scenarios() {
     deleting_presets();
     hotkeys_edit_and_problems();
     hotkey_capture_with_real_key_events();
+    leaving_while_capturing_hands_hotkeys_back();
+    keyboard_only();
+    centered_size_applies_when_done_typing();
+    profile_suggestion();
     behavior_page();
     apps_page();
     about_page();
@@ -146,12 +154,18 @@ fn general_page() {
     ui.set_elevated(true);
     assert!(!exists(&ui, "Restart as administrator", AccessibleRole::Button));
 
+    assert!(!exists(&ui, "Repair", AccessibleRole::Button));
+    ui.set_startup_needs_repair(true);
+    click(&ui, "Repair");
+    assert_eq!(host.requests.borrow().last(), Some(&Request::RepairStartup));
+
     ui.set_startup_status("Couldn't create the startup task.");
     assert!(!all(&ui, "Couldn't create the startup task.").is_empty());
 }
 
 fn welcome_banner() {
     let (ui, host) = open(Settings::default());
+    assert_eq!(ui.window().global::<Bridge>().get_toggle_hotkey(), "Ctrl+Alt+F");
     click(&ui, "Got it");
     assert!(host.last().general.welcomed);
     assert!(!exists(&ui, "Got it", AccessibleRole::Button), "banner dismissed");
@@ -339,7 +353,7 @@ fn hotkeys_edit_and_problems() {
     let saves = host.saves();
     b.invoke_set_binding_hotkey(0, "g".into(), false, false, true, false);
     assert!(!all(&ui, "⚠ Add Ctrl, Alt or Win to this key.").is_empty());
-    b.invoke_set_binding_hotkey(0, "-".into(), true, false, false, false);
+    b.invoke_set_binding_hotkey(0, "é".into(), true, false, false, false);
     assert!(!all(&ui, "⚠ That key can't be used in a hotkey.").is_empty());
     assert_eq!(host.saves(), saves);
 
@@ -394,6 +408,98 @@ fn hotkey_capture_with_real_key_events() {
     all(&ui, "Hotkey")[1].invoke_accessible_default_action();
     key(&ui, Key::Backspace);
     assert_eq!(host.last().bindings.len(), 2);
+}
+
+fn leaving_while_capturing_hands_hotkeys_back() {
+    // Closing the window.
+    let (ui, host) = open(welcomed());
+    click(&ui, "Hotkeys");
+    all(&ui, "Hotkey")[0].invoke_accessible_default_action();
+    drop(ui);
+    assert_eq!(*host.captures.borrow(), vec![true, false]);
+
+    // Going to another page, by clicking or from the app.
+    let (ui, host) = open(welcomed());
+    click(&ui, "Hotkeys");
+    all(&ui, "Hotkey")[0].invoke_accessible_default_action();
+    click(&ui, "General");
+    assert_eq!(*host.captures.borrow(), vec![true, false]);
+    click(&ui, "Hotkeys");
+    all(&ui, "Hotkey")[0].invoke_accessible_default_action();
+    ui.show_page(borderless_ui::Page::Apps);
+    assert_eq!(*host.captures.borrow(), vec![true, false, true, false]);
+}
+
+fn keyboard_only() {
+    let (ui, host) = open(welcomed());
+    // Tab to the second navigation item and open it with Space.
+    key(&ui, Key::Tab);
+    key(&ui, Key::Tab);
+    key(&ui, Key::Space);
+    assert_eq!(ui.window().get_page(), 1);
+    key(&ui, Key::Tab);
+    key(&ui, Key::Return);
+    assert_eq!(ui.window().get_page(), 2);
+    // On to the first hotkey: focus alone doesn't listen, Enter does.
+    for _ in 0..4 {
+        key(&ui, Key::Tab);
+    }
+    assert!(host.captures.borrow().is_empty());
+    key(&ui, Key::Return);
+    assert_eq!(*host.captures.borrow(), vec![true]);
+    host.numpad.set(Some("Num5"));
+    let w = ui.window().window();
+    w.dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+    key(&ui, "5");
+    w.dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    assert_eq!(host.last().bindings[0].hotkey.to_string(), "Ctrl+Num5");
+}
+
+fn centered_size_applies_when_done_typing() {
+    let (ui, host) = open(welcomed());
+    click(&ui, "Presets");
+    click(&ui, "Preset Centered 16:9");
+    let b = ui.window().global::<Bridge>();
+    b.invoke_preset_bool(2, "centered-aspect".into(), false);
+    let saves = host.saves();
+    let field = find(&ui, "Width", AccessibleRole::Spinbox);
+    let (at, size) = (field.absolute_position(), field.size());
+    let position = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    let w = ui.window().window();
+    let button = slint::platform::PointerEventButton::Left;
+    w.dispatch_event(WindowEvent::PointerPressed { position, button });
+    w.dispatch_event(WindowEvent::PointerReleased { position, button });
+    key(&ui, Key::End);
+    for _ in 0..4 {
+        key(&ui, Key::Backspace);
+    }
+    for d in ["2", "5", "6", "0"] {
+        key(&ui, d);
+    }
+    assert_eq!(host.saves(), saves, "nothing applied while typing");
+    key(&ui, Key::Return);
+    assert_eq!(host.saves(), saves + 1);
+    let width = |host: &RecordingHost| match host.last().presets[2].size {
+        SizeMode::Centered { size: CenteredSize::Fixed { w, .. }, .. } => w,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(width(&host), 2560);
+    field.set_accessible_value("99999");
+    assert_eq!(host.saves(), saves + 1, "out of range is ignored");
+}
+
+fn profile_suggestion() {
+    let mut s = welcomed();
+    for exe in ["Wow.exe", "Wow.exe", "Wow.exe", "Wow.exe", "poe.exe", "poe.exe", "poe.exe"] {
+        s.note_manual_use(exe, PresetId(2));
+    }
+    let (ui, host) = open(s);
+    click(&ui, "Apps");
+    click(&ui, "Yes, always");
+    assert_eq!(host.last().profiles[0].exe, "Wow.exe");
+    click(&ui, "No thanks");
+    assert_eq!(host.last().profiles.len(), 1);
+    assert!(!exists(&ui, "No thanks", AccessibleRole::Button));
 }
 
 fn behavior_page() {
@@ -483,10 +589,22 @@ fn about_page() {
     assert!(!all(&ui, "Borderless 1.2.3").is_empty());
     click(&ui, "Open settings folder");
     click(&ui, "Open logs folder");
+    click(&ui, "Check now");
+    assert!(!exists(&ui, "Open the download page", AccessibleRole::Button));
+    ui.set_update_status("Version 9 is available.", true);
+    click(&ui, "Open the download page");
+    assert!(toggle(&ui, "Check for updates automatically"));
+    assert!(host.last().general.check_updates);
     click(&ui, "Record");
     assert_eq!(
         *host.requests.borrow(),
-        vec![Request::OpenSettingsFolder, Request::OpenLogsFolder, Request::RecordDiagnostics]
+        vec![
+            Request::OpenSettingsFolder,
+            Request::OpenLogsFolder,
+            Request::CheckUpdates,
+            Request::OpenReleasePage,
+            Request::RecordDiagnostics
+        ]
     );
     ui.set_diag_status("Recording Hades2.exe…");
     assert!(!all(&ui, "Recording Hades2.exe…").is_empty());

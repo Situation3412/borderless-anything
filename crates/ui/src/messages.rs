@@ -1,6 +1,6 @@
 //! Wording for notifications (title, body). Only things the user can act on.
 
-use borderless_core::engine::Notice;
+use borderless_core::engine::{Notice, Skip};
 
 fn app_name(exe: &Option<String>) -> String {
     exe.as_deref()
@@ -35,6 +35,39 @@ pub fn notice(n: &Notice, running_elevated: bool) -> (String, String) {
     }
 }
 
+/// Why pressing a hotkey did nothing.
+pub fn skipped(exe: &Option<String>, reason: Skip) -> (String, String) {
+    let name = app_name(exe);
+    let body = match reason {
+        Skip::Excluded => "It's on your excluded apps list. Change that on the Behavior page.",
+        Skip::NoTitleBar => {
+            "It has no title bar to remove. If the game is in exclusive fullscreen, switch it to windowed mode first."
+        }
+        Skip::Maximized => {
+            "It's maximized. Un-maximize it first, or turn off “Ignore maximized windows” on the Behavior page."
+        }
+        Skip::Minimized => "It's minimized.",
+        Skip::NotBorderless => "Cursor lock only works on windows Borderless has made borderless.",
+        Skip::OneMonitor => "There's no other monitor to move it to.",
+    };
+    (format!("{name} wasn't changed"), body.into())
+}
+
+pub fn hotkeys_taken(keys: &[String]) -> (String, String) {
+    let (what, them) = if keys.len() == 1 { ("a hotkey", "it") } else { ("some hotkeys", "them") };
+    (
+        format!("Another app is using {what}"),
+        format!("{} won't work. Close the other app or change {them} on the Hotkeys page.", keys.join(", ")),
+    )
+}
+
+pub fn suggest_profile(exe: &str) -> (String, String) {
+    (
+        format!("Always make {} borderless?", app_name(&Some(exe.to_owned()))),
+        "You keep doing it by hand. Borderless can do it whenever the game opens.".into(),
+    )
+}
+
 pub fn profile_saved(name: &str) -> (String, String) {
     (
         format!("Saved {name} as an app profile"),
@@ -64,6 +97,22 @@ mod tests {
         let with_profile =
             Notice::WontStayBorderless { exe: Some("Gw2-64.exe".into()), profile: Some(ProfileId(1)) };
         assert!(notice(&with_profile, false).1.contains("automatically"));
+
+        let (t, b) = skipped(&Some("Wow.exe".into()), Skip::Maximized);
+        assert_eq!(t, "Wow wasn't changed");
+        assert!(b.contains("maximized"));
+        assert!(skipped(&None, Skip::Excluded).1.contains("excluded"));
+        assert!(skipped(&None, Skip::NoTitleBar).1.contains("windowed"));
+        assert!(skipped(&None, Skip::Minimized).1.contains("minimized"));
+        assert!(skipped(&None, Skip::NotBorderless).1.contains("Cursor lock"));
+        assert!(skipped(&None, Skip::OneMonitor).1.contains("monitor"));
+        let (t, b) = hotkeys_taken(&["Ctrl+Alt+F".into()]);
+        assert_eq!(t, "Another app is using a hotkey");
+        assert!(b.starts_with("Ctrl+Alt+F won't work") && b.contains("change it "));
+        let (t, b) = hotkeys_taken(&["A".into(), "B".into()]);
+        assert_eq!(t, "Another app is using some hotkeys");
+        assert!(b.starts_with("A, B won't work") && b.contains("change them "));
+        assert_eq!(suggest_profile("Wow.exe").0, "Always make Wow borderless?");
 
         assert_eq!(profile_saved("Hades II").0, "Saved Hades II as an app profile");
     }

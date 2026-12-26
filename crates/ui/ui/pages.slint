@@ -1,7 +1,8 @@
 import { Palette, Button, Switch, ComboBox, SpinBox, LineEdit, CheckBox, AboutSlint } from "std-widgets.slint";
 import { Bridge, PresetRow, BindingRow, ProfileRow } from "bridge.slint";
 import {
-    Theme, PageTitle, SectionHeader, Muted, Card, SettingRow, HotkeyBox, InfoBar, ColorField, MonitorPreview
+    Theme, PageTitle, SectionHeader, Muted, Card, SettingRow, HotkeyBox, InfoBar, ColorField, MonitorPreview,
+    ExpanderHeader, NumberField
 } from "components.slint";
 
 export component Page inherits VerticalLayout {
@@ -21,7 +22,8 @@ export component Page inherits VerticalLayout {
 export component GeneralPage inherits Page {
     title: "General";
     if !Bridge.welcomed: InfoBar {
-        text: "Borderless runs in the tray. Press Ctrl+Alt+F in any window to make it borderless, and again to put it back.";
+        text: "Borderless runs in the tray. " + (Bridge.toggle-hotkey == "" ? "Set a hotkey on the Hotkeys page to make windows borderless."
+            : "Press " + Bridge.toggle-hotkey + " in any window to make it borderless, and again to put it back.");
         Button {
             text: "Got it";
             clicked => { Bridge.dismiss-welcome(); }
@@ -35,16 +37,16 @@ export component GeneralPage inherits Page {
             title: "Start with Windows";
             description: "Borderless starts in the tray when you sign in.";
             Switch {
-                text: "Start with Windows";
+                accessible-label: "Start with Windows";
                 checked <=> Bridge.start-with-windows;
                 toggled => { Bridge.general-changed(); }
             }
         }
         SettingRow {
             title: "Run as administrator";
-            description: "Needed for games that run as administrator. Windows asks for permission once, not at every sign-in.";
+            description: "For games that run as administrator. When starting with Windows, Borderless installs a protected copy in Program Files. Windows asks for permission once, not at every sign-in.";
             Switch {
-                text: "Run as administrator";
+                accessible-label: "Run as administrator";
                 checked <=> Bridge.run-as-admin;
                 toggled => { Bridge.general-changed(); }
             }
@@ -55,6 +57,14 @@ export component GeneralPage inherits Page {
             Button {
                 text: "Restart as administrator";
                 clicked => { Bridge.restart-as-admin(); }
+            }
+        }
+        if Bridge.startup-needs-repair: SettingRow {
+            title: "The administrator startup copy needs updating";
+            description: "It's missing, unprotected or a different version from this one.";
+            Button {
+                text: "Repair";
+                clicked => { Bridge.repair-startup(); }
             }
         }
         if Bridge.startup-status != "": Muted {
@@ -69,7 +79,7 @@ export component GeneralPage inherits Page {
             title: "Show notifications";
             description: "Only when something needs your attention, like a game that won't stay borderless.";
             Switch {
-                text: "Show notifications";
+                accessible-label: "Show notifications";
                 checked <=> Bridge.notifications;
                 toggled => { Bridge.general-changed(); }
             }
@@ -78,7 +88,7 @@ export component GeneralPage inherits Page {
             title: "Restore windows when Borderless exits";
             description: "Otherwise they stay borderless and Borderless picks them back up next time.";
             Switch {
-                text: "Restore windows when Borderless exits";
+                accessible-label: "Restore windows when Borderless exits";
                 checked <=> Bridge.restore-on-exit;
                 toggled => { Bridge.general-changed(); }
             }
@@ -94,36 +104,21 @@ component PresetCard inherits Card {
     in-out property <bool> expanded;
 
     // Header: name, hotkeys, expand chevron.
-    TouchArea {
-        height: 32px;
-        accessible-role: button;
+    ExpanderHeader {
+        expanded: root.expanded;
         accessible-label: "Preset " + root.p.name;
-        accessible-expandable: true;
-        accessible-expanded: root.expanded;
-        accessible-action-default => { root.expanded = !root.expanded; }
-        accessible-action-expand => { root.expanded = !root.expanded; }
         clicked => { root.expanded = !root.expanded; }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: root.expanded ? "⌄" : "›";
-                font-size: 18px;
-                vertical-alignment: center;
-                color: Palette.foreground;
-                width: 14px;
-            }
-            Text {
-                text: root.p.name;
-                font-weight: 600;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                color: Palette.foreground;
-            }
-            Muted {
-                text: root.p.hotkeys == "" ? "No hotkey" : root.p.hotkeys;
-                vertical-alignment: center;
-                wrap: no-wrap;
-            }
+        Text {
+            text: root.p.name;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            color: Palette.foreground;
+        }
+        Muted {
+            text: root.p.hotkeys == "" ? "No hotkey" : root.p.hotkeys;
+            vertical-alignment: center;
+            wrap: no-wrap;
         }
     }
     if root.expanded: VerticalLayout {
@@ -164,26 +159,20 @@ component PresetCard inherits Card {
                     current-index: root.p.centered-aspect ? 0 : 1;
                     selected => { Bridge.preset-bool(root.index, "centered-aspect", self.current-index == 0); }
                 }
-                SpinBox {
-                    width: 96px;
-                    minimum: 1;
-                    maximum: 16384;
+                NumberField {
                     value: root.p.centered-aspect ? root.p.aspect-w : root.p.fixed-w;
-                    accessible-label: root.p.centered-aspect ? "Aspect width" : "Width";
-                    edited(v) => { Bridge.preset-int(root.index, root.p.centered-aspect ? "aspect-w" : "fixed-w", v); }
+                    label: root.p.centered-aspect ? "Aspect width" : "Width";
+                    committed(v) => { Bridge.preset-int(root.index, root.p.centered-aspect ? "aspect-w" : "fixed-w", v); }
                 }
                 Text {
                     text: root.p.centered-aspect ? ":" : "×";
                     vertical-alignment: center;
                     color: Palette.foreground;
                 }
-                SpinBox {
-                    width: 96px;
-                    minimum: 1;
-                    maximum: 16384;
+                NumberField {
                     value: root.p.centered-aspect ? root.p.aspect-h : root.p.fixed-h;
-                    accessible-label: root.p.centered-aspect ? "Aspect height" : "Height";
-                    edited(v) => { Bridge.preset-int(root.index, root.p.centered-aspect ? "aspect-h" : "fixed-h", v); }
+                    label: root.p.centered-aspect ? "Aspect height" : "Height";
+                    committed(v) => { Bridge.preset-int(root.index, root.p.centered-aspect ? "aspect-h" : "fixed-h", v); }
                 }
             }
         }
@@ -191,7 +180,7 @@ component PresetCard inherits Card {
             title: "Stay within the work area";
             description: "Keep the taskbar visible.";
             Switch {
-                text: "Stay within the work area";
+                accessible-label: "Stay within the work area";
                 checked: root.p.within-work;
                 toggled => { Bridge.preset-bool(root.index, "within-work", self.checked); }
             }
@@ -255,7 +244,7 @@ component PresetCard inherits Card {
                     changed(t) => { Bridge.preset-text(root.index, "black-out-color", t); }
                 }
                 Switch {
-                    text: "Black out the rest of the screen";
+                    accessible-label: "Black out the rest of the screen";
                     checked: root.p.black-out;
                     toggled => { Bridge.preset-bool(root.index, "black-out", self.checked); }
                 }
@@ -265,7 +254,7 @@ component PresetCard inherits Card {
             title: "Lock the cursor to the window";
             description: "Only while the game is in front; released when you switch away.";
             Switch {
-                text: "Lock the cursor to the window";
+                accessible-label: "Lock the cursor to the window";
                 checked: root.p.lock-cursor;
                 toggled => { Bridge.preset-bool(root.index, "lock-cursor", self.checked); }
             }
@@ -273,7 +262,7 @@ component PresetCard inherits Card {
         SettingRow {
             title: "Always on top";
             Switch {
-                text: "Always on top";
+                accessible-label: "Always on top";
                 checked: root.p.topmost;
                 toggled => { Bridge.preset-bool(root.index, "topmost", self.checked); }
             }
@@ -282,7 +271,7 @@ component PresetCard inherits Card {
             title: "Remove leftover edges";
             description: "The 1–2 px edges some apps add.";
             Switch {
-                text: "Remove leftover edges";
+                accessible-label: "Remove leftover edges";
                 checked: root.p.strip-edges;
                 toggled => { Bridge.preset-bool(root.index, "strip-edges", self.checked); }
             }
@@ -398,7 +387,7 @@ export component BehaviorPage inherits Page {
             title: "Keep title bars off";
             description: "If a game puts its title bar back, remove it again.";
             Switch {
-                text: "Keep title bars off";
+                accessible-label: "Keep title bars off";
                 checked <=> Bridge.watch;
                 toggled => { Bridge.behavior-changed(); }
             }
@@ -452,7 +441,7 @@ export component BehaviorPage inherits Page {
             title: "Ignore maximized windows";
             description: "Otherwise a maximized window is un-maximized first.";
             Switch {
-                text: "Ignore maximized windows";
+                accessible-label: "Ignore maximized windows";
                 checked <=> Bridge.ignore-maximized;
                 toggled => { Bridge.behavior-changed(); }
             }
@@ -509,42 +498,27 @@ component ProfileCard inherits Card {
     in property <int> index;
     in-out property <bool> expanded;
 
-    TouchArea {
-        height: 32px;
-        accessible-role: button;
+    ExpanderHeader {
+        expanded: root.expanded;
         accessible-label: "App " + root.p.name;
-        accessible-expandable: true;
-        accessible-expanded: root.expanded;
-        accessible-action-default => { root.expanded = !root.expanded; }
-        accessible-action-expand => { root.expanded = !root.expanded; }
         clicked => { root.expanded = !root.expanded; }
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: root.expanded ? "⌄" : "›";
-                font-size: 18px;
-                vertical-alignment: center;
-                color: Palette.foreground;
-                width: 14px;
-            }
-            Text {
-                text: root.p.name;
-                font-weight: 600;
-                vertical-alignment: center;
-                color: Palette.foreground;
-            }
-            Muted {
-                text: root.p.exe;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                wrap: no-wrap;
-            }
-            Text {
-                text: root.p.wont-stay ? "⚠ Won't stay borderless" : root.p.auto-apply ? Bridge.preset-names[root.p.preset] : "Manual";
-                color: root.p.wont-stay ? Theme.caution : Palette.foreground;
-                vertical-alignment: center;
-                font-size: 12px;
-            }
+        Text {
+            text: root.p.name;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+        Muted {
+            text: root.p.exe;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: no-wrap;
+        }
+        Text {
+            text: root.p.wont-stay ? "⚠ Won't stay borderless" : root.p.auto-apply ? Bridge.preset-names[root.p.preset] : "Manual";
+            color: root.p.wont-stay ? Theme.caution : Palette.foreground;
+            vertical-alignment: center;
+            font-size: 12px;
         }
     }
     if root.p.wont-stay: InfoBar {
@@ -561,7 +535,7 @@ component ProfileCard inherits Card {
             title: "Make borderless automatically";
             description: "When the game's window opens.";
             Switch {
-                text: "Make borderless automatically";
+                accessible-label: "Make borderless automatically";
                 checked: root.p.auto-apply;
                 toggled => { Bridge.profile-bool(root.index, "auto-apply", self.checked); }
             }
@@ -633,6 +607,17 @@ export component AppsPage inherits Page {
     Muted {
         text: "App profiles apply a preset automatically when a game's window opens.";
     }
+    if Bridge.suggestion-exe != "": InfoBar {
+        text: "You've made " + Bridge.suggestion-exe + " borderless " + Bridge.suggestion-count + " times. Do it automatically from now on?";
+        Button {
+            text: "Yes, always";
+            clicked => { Bridge.accept-suggestion(Bridge.suggestion-exe); }
+        }
+        Button {
+            text: "No thanks";
+            clicked => { Bridge.decline-suggestion(Bridge.suggestion-exe); }
+        }
+    }
     Card {
         SettingRow {
             title: "Add from an open window";
@@ -696,6 +681,27 @@ export component AboutPage inherits Page {
         SettingRow {
             title: "Borderless " + Bridge.version;
             description: "Makes game windows borderless.";
+        }
+        SettingRow {
+            title: "Updates";
+            description: Bridge.update-status != "" ? Bridge.update-status : "Asks GitHub for the latest release.";
+            if Bridge.update-available: Button {
+                text: "Open the download page";
+                clicked => { Bridge.open-release-page(); }
+            }
+            Button {
+                text: "Check now";
+                clicked => { Bridge.check-updates(); }
+            }
+        }
+        SettingRow {
+            title: "Check for updates automatically";
+            description: "Once each time Borderless starts.";
+            Switch {
+                accessible-label: "Check for updates automatically";
+                checked <=> Bridge.auto-check-updates;
+                toggled => { Bridge.general-changed(); }
+            }
         }
         SettingRow {
             title: "Settings and logs";

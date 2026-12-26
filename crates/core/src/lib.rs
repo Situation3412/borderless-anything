@@ -16,7 +16,7 @@ pub mod startup;
 pub mod store;
 pub mod styler;
 
-pub use engine::{Engine, Notice, Outcome, SessionSummary, WindowInfo};
+pub use engine::{Engine, Notice, Outcome, SessionSummary, Skip, WindowInfo};
 pub use geom::Rect;
 pub use platform::{ApiError, WindowApi, WindowId};
 pub use settings::{Action, Settings};

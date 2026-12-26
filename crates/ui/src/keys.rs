@@ -37,6 +37,24 @@ fn unshift_digit(c: char) -> Option<char> {
     char::from_digit(i as u32, 10)
 }
 
+/// Punctuation keys, with what Shift turns them into on a US layout.
+fn punctuation(c: char) -> Option<&'static str> {
+    const KEYS: [(&str, char); 11] = [
+        ("-", '_'),
+        ("=", '+'),
+        ("[", '{'),
+        ("]", '}'),
+        ("\\", '|'),
+        (";", ':'),
+        ("'", '"'),
+        ("`", '~'),
+        (",", '<'),
+        (".", '>'),
+        ("/", '?'),
+    ];
+    KEYS.iter().find(|(k, shifted)| k.starts_with(c) || *shifted == c).map(|(k, _)| *k)
+}
+
 /// The key name for a captured key, if it's one a hotkey can use.
 pub fn key_name(text: &str) -> Option<&'static str> {
     let mut chars = text.chars();
@@ -45,6 +63,9 @@ pub fn key_name(text: &str) -> Option<&'static str> {
         return None;
     }
     if let Some(name) = special_key(c) {
+        return Some(name);
+    }
+    if let Some(name) = punctuation(c) {
         return Some(name);
     }
     let c = unshift_digit(c).unwrap_or(c);
@@ -97,10 +118,17 @@ mod tests {
     }
 
     #[test]
+    fn punctuation_keys() {
+        for (plain, shifted) in "-=[]\\;'`,./".chars().zip("_+{}|:\"~<>?".chars()) {
+            assert_eq!(key_name(&plain.to_string()), Some(plain.to_string().as_str()));
+            assert_eq!(key_name(&shifted.to_string()), Some(plain.to_string().as_str()));
+        }
+    }
+
+    #[test]
     fn unusable_keys() {
         assert_eq!(key_name(""), None);
         assert_eq!(key_name("ab"), None);
-        assert_eq!(key_name("-"), None);
         assert_eq!(key_name("é"), None);
         assert_eq!(key_name("\u{F735}"), None, "Menu key");
         assert_eq!(key_name("\u{F71C}"), None, "F25 isn't supported");
@@ -112,6 +140,6 @@ mod tests {
         assert_eq!(hk.to_string(), "Ctrl+Alt+F");
         let hk = from_capture("\u{F708}", false, false, true, true).unwrap();
         assert_eq!(hk.to_string(), "Shift+Win+F5");
-        assert_eq!(from_capture("-", true, false, false, false), None);
+        assert_eq!(from_capture("é", true, false, false, false), None);
     }
 }

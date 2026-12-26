@@ -25,6 +25,10 @@ fn toggle(e: &mut Engine<FakeApi>, w: WindowId, preset: PresetId) -> Outcome {
     e.run(Action::TogglePreset { preset }, Some(w))
 }
 
+fn skipped(reason: Skip) -> Outcome {
+    Outcome::Skipped { exe: Some("game.exe".into()), reason }
+}
+
 fn profile(exe: &str, preset: PresetId, delay_ms: u32) -> Profile {
     Profile {
         id: ProfileId(7),
@@ -95,7 +99,7 @@ fn already_borderless_windows_are_left_alone() {
     let w = api.add(popup.clone());
     let mut e = engine(api);
 
-    assert_eq!(toggle(&mut e, w, BORDERLESS), Outcome::Ignored);
+    assert_eq!(toggle(&mut e, w, BORDERLESS), skipped(Skip::NoTitleBar));
     assert_eq!(e.api().get(w).style, popup.style, "must never gain a frame");
 }
 
@@ -108,15 +112,15 @@ fn maximized_and_minimized_windows() {
     g.show = ShowState::Minimized;
     let min = api.add(g);
     let mut e = engine(api);
-    assert_eq!(toggle(&mut e, max, BORDERLESS), Outcome::Ignored);
-    assert_eq!(toggle(&mut e, min, BORDERLESS), Outcome::Ignored);
+    assert_eq!(toggle(&mut e, max, BORDERLESS), skipped(Skip::Maximized));
+    assert_eq!(toggle(&mut e, min, BORDERLESS), skipped(Skip::Minimized));
 
     let mut s = Settings::default();
     s.behavior.ignore_maximized = false;
     e.set_settings(s);
     assert_eq!(toggle(&mut e, max, BORDERLESS), Outcome::Applied, "un-maximized first");
     assert_eq!(e.api().get(max).show, ShowState::Normal);
-    assert_eq!(toggle(&mut e, min, BORDERLESS), Outcome::Ignored, "minimized is always skipped");
+    assert_eq!(toggle(&mut e, min, BORDERLESS), skipped(Skip::Minimized), "minimized is always skipped");
 }
 
 #[test]
@@ -126,7 +130,7 @@ fn excluded_apps_are_never_touched() {
     let mut s = Settings::default();
     s.behavior.excluded_apps.push("GAME.exe".into());
     let mut e = engine_with(api, s);
-    assert_eq!(toggle(&mut e, w, BORDERLESS), Outcome::Ignored);
+    assert_eq!(toggle(&mut e, w, BORDERLESS), skipped(Skip::Excluded));
     assert_eq!(e.api().get(w).style, NORMAL_STYLE);
     assert_eq!(e.run(Action::SaveActiveAsProfile, Some(w)), Outcome::Ignored);
 }
@@ -487,7 +491,10 @@ fn cursor_lock_follows_the_foreground_window() {
 
     toggle(&mut e, w, CENTERED);
     assert_eq!(e.api().clip(), None, "restore releases the cursor");
-    assert_eq!(e.run(Action::ToggleCursorLock, Some(other)), Outcome::Ignored);
+    assert_eq!(
+        e.run(Action::ToggleCursorLock, Some(other)),
+        Outcome::Skipped { exe: e.api().process_name(other), reason: Skip::NotBorderless }
+    );
 }
 
 #[test]
@@ -591,7 +598,7 @@ fn next_monitor_with_one_monitor_does_nothing() {
     let api = FakeApi::new();
     let w = api.add(game());
     let mut e = engine(api);
-    assert_eq!(e.run(Action::NextMonitor, Some(w)), Outcome::Ignored);
+    assert_eq!(e.run(Action::NextMonitor, Some(w)), skipped(Skip::OneMonitor));
 }
 
 // ---- Profiles ----
@@ -666,6 +673,7 @@ fn profiles_are_skipped_when_they_should_be() {
     e.window_shown(w, 0);
     e.tick(0);
     assert!(!e.is_borderless(w));
+    e.api().close(w);
     e.set_paused(false);
     e.window_shown(other, 0);
     e.tick(0);
@@ -681,9 +689,15 @@ fn pausing_drops_pending_auto_applies() {
     let w = e.api().add(game());
     e.window_shown(w, 0);
     e.set_paused(true);
-    e.set_paused(false);
     e.tick(5000);
     assert!(!e.is_borderless(w));
+    // Resuming looks at what's open and starts the delay afresh.
+    e.set_paused(false);
+    assert_eq!(e.next_wakeup(6000), Some(6000));
+    e.tick(6000);
+    assert!(!e.is_borderless(w));
+    e.tick(7000);
+    assert!(e.is_borderless(w));
 }
 
 #[test]
@@ -923,7 +937,7 @@ fn window_shown_guards() {
 
     // Already borderless: not scheduled again.
     e.window_shown(a, 50);
-    assert_eq!(e.next_wakeup(50), Some(150), "only the watcher interval");
+    assert_eq!(e.next_wakeup(50), Some(100), "only the watcher, on its own schedule");
 }
 
 #[test]
@@ -1027,4 +1041,148 @@ fn outline_fallback_without_dwm() {
     toggle(&mut e, w, BORDERLESS);
     // Client's sides and bottom, the window's top.
     assert_eq!(e.api().get(w).rect, Rect::new(client.x, g.rect.y, client.w, client.bottom() - g.rect.y));
+}
+
+// ---- Robust auto-apply, restore and scheduling ----
+
+fn with_profile(p: Profile) -> Engine<FakeApi> {
+    let mut s = Settings::default();
+    s.profiles.push(p);
+    engine_with(FakeApi::new(), s)
+}
+
+#[test]
+fn a_game_shrinking_its_filled_window_restores_to_its_original_size() {
+    let api = FakeApi::new();
+    let w = api.add(FakeWindow::captioned("game.exe", Rect::new(200, 200, 800, 600)));
+    let before = api.get(w).rect;
+    let mut e = engine(api);
+    toggle(&mut e, w, FULLSCREEN);
+    e.api().with(w, |g| g.rect = Rect::new(0, 0, 1280, 720));
+    e.tick(100);
+    toggle(&mut e, w, FULLSCREEN);
+    assert_eq!(e.api().get(w).rect, before);
+}
+
+#[test]
+fn a_restored_window_stays_restored_when_the_game_shows_it_again() {
+    let mut e = with_profile(profile("game.exe", BORDERLESS, 0));
+    let w = e.api().add(game());
+    let gone = e.api().add(game());
+    e.window_shown(w, 0);
+    e.window_shown(gone, 0);
+    e.tick(0);
+    e.restore(gone);
+    e.api().close(gone);
+    e.restore(w);
+    assert_eq!(e.dismissed.len(), 1, "closed windows are forgotten");
+    e.window_shown(w, 1000);
+    e.tick(1000);
+    assert!(!e.is_borderless(w));
+
+    // The hotkey still works, and turning the profile off and on starts over.
+    assert_eq!(toggle(&mut e, w, BORDERLESS), Outcome::Applied);
+    assert!(e.dismissed.is_empty());
+    e.restore(w);
+    let on = e.settings().clone();
+    let mut off = on.clone();
+    off.profiles[0].auto_apply = false;
+    e.set_settings(off);
+    e.tick(2000);
+    assert!(!e.is_borderless(w));
+    e.set_settings(on);
+    e.tick(2000);
+    assert!(e.is_borderless(w));
+}
+
+#[test]
+fn switching_on_a_profile_only_forgives_its_own_program() {
+    let mut e = with_profile(profile("game.exe", BORDERLESS, 0));
+    let w = e.api().add(game());
+    toggle(&mut e, w, BORDERLESS);
+    toggle(&mut e, w, BORDERLESS);
+    let mut s = e.settings().clone();
+    s.profiles.push(Profile { id: ProfileId(8), ..profile("other.exe", BORDERLESS, 0) });
+    e.set_settings(s);
+    e.tick(100);
+    assert!(!e.is_borderless(w));
+}
+
+#[test]
+fn a_profile_added_while_the_game_runs_applies_to_it() {
+    let mut e = engine(FakeApi::new());
+    let w = e.api().add(game());
+    let mut s = e.settings().clone();
+    s.profiles.push(profile("game.exe", BORDERLESS, 0));
+    e.set_settings(s.clone());
+    assert_eq!(e.next_wakeup(100), Some(100));
+    e.tick(100);
+    assert!(e.is_borderless(w));
+
+    // Not while paused.
+    let mut e = engine(FakeApi::new());
+    e.api().add(game());
+    e.set_paused(true);
+    e.set_settings(s);
+    assert_eq!(e.next_wakeup(100), None);
+}
+
+#[test]
+fn unready_windows_are_retried_for_a_while() {
+    let mut e = with_profile(profile("game.exe", BORDERLESS, 1000));
+    let w = e.api().add(game());
+    e.api().with(w, |g| g.style = 0x9400_0000); // no title bar yet
+    e.window_shown(w, 0);
+    e.tick(1000);
+    assert_eq!(e.next_wakeup(1000), Some(1500));
+    e.api().with(w, |g| g.style = NORMAL_STYLE);
+    e.tick(1500);
+    assert!(e.is_borderless(w));
+
+    for show in [ShowState::Minimized, ShowState::Maximized] {
+        let mut e = with_profile(profile("game.exe", BORDERLESS, 1000));
+        let w = e.api().add(game());
+        e.api().with(w, |g| g.show = show);
+        e.window_shown(w, 0);
+        e.tick(1000);
+        e.tick(15_999);
+        assert_eq!(e.next_wakeup(15_999), Some(16_499), "still trying");
+        e.tick(16_499);
+        assert_eq!(e.next_wakeup(16_499), None, "gave up after 15 s");
+    }
+}
+
+#[test]
+fn a_late_title_still_matches() {
+    let mut p = profile("game.exe", BORDERLESS, 0);
+    p.title_contains = Some("ready".into());
+    let mut e = with_profile(p);
+    let w = e.api().add(game());
+    e.window_shown(w, 0);
+    e.tick(0);
+    assert!(!e.is_borderless(w));
+    e.api().with(w, |g| g.title = "Ready to play".into());
+    e.tick(500);
+    assert!(e.is_borderless(w));
+
+    // Removing the profile stops the retries.
+    let w = e.api().add(game());
+    e.window_shown(w, 1000);
+    e.tick(1000);
+    e.restore_all();
+    e.set_settings(Settings::default());
+    e.tick(1500);
+    assert_eq!(e.next_wakeup(1500), None);
+}
+
+#[test]
+fn other_wakeups_do_not_postpone_the_watcher() {
+    let api = FakeApi::new();
+    let w = api.add(game());
+    let mut e = engine(api);
+    e.tick(1000);
+    toggle(&mut e, w, BORDERLESS);
+    for t in [1010, 1050, 1099] {
+        assert_eq!(e.next_wakeup(t), Some(1100));
+    }
 }

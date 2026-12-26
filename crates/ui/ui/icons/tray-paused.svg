@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- A window whose title bar has been lifted away. -->
+  <rect x="6" y="4" width="52" height="8" rx="3" fill="#a3a3a3" opacity="0.55"/>
+  <rect x="6" y="18" width="52" height="40" rx="6" fill="#737373"/>
+  <rect x="12" y="24" width="40" height="28" rx="3" fill="#e5e5e5"/>
+  <rect x="23" y="29" width="6" height="18" rx="2" fill="#404040"/>
+  <rect x="35" y="29" width="6" height="18" rx="2" fill="#404040"/>
+</svg>

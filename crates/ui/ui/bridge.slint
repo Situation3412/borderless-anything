@@ -68,6 +68,14 @@ export global Bridge {
     in-out property <bool> restore-on-exit;
     in-out property <bool> welcomed: true;
     in property <string> startup-status;
+    in property <bool> startup-needs-repair;
+    in-out property <bool> auto-check-updates;
+    in property <string> update-status;
+    in property <bool> update-available;
+    // The hotkey of the first preset, for the welcome text.
+    in property <string> toggle-hotkey;
+    in property <string> suggestion-exe;
+    in property <int> suggestion-count;
 
     in-out property <bool> watch;
     in-out property <int> interval-ms: 100;
@@ -86,6 +94,7 @@ export global Bridge {
     in property <string> diag-status;
     in property <string> status;
 
+    callback page-changed();
     callback general-changed();
     callback behavior-changed();
     callback dismiss-welcome();
@@ -117,6 +126,11 @@ export global Bridge {
     callback delete-profile(int);
 
     callback restart-as-admin();
+    callback repair-startup();
+    callback check-updates();
+    callback open-release-page();
+    callback accept-suggestion(string);
+    callback decline-suggestion(string);
     callback open-settings-folder();
     callback open-logs-folder();
     callback record-diag();

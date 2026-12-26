@@ -27,6 +27,10 @@ pub enum Request {
     RecordDiagnostics,
     /// Capture the foreground window's spot (after a short delay) into a preset.
     CaptureSpot(PresetId),
+    /// Recreate the elevated startup task and its protected copy.
+    RepairStartup,
+    CheckUpdates,
+    OpenReleasePage,
 }
 
 /// A window offered in "Add from an open window".
@@ -44,6 +48,11 @@ pub trait Host {
     fn capture_changed(&self, capturing: bool);
     fn request(&self, request: Request);
     fn running_windows(&self) -> Vec<RunningWindow>;
+    /// The numpad key held right now, e.g. "Num5". Slint reports numpad keys
+    /// as plain characters, so only the OS can tell them apart.
+    fn numpad_key(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 pub struct UiInfo {
@@ -73,6 +82,8 @@ struct Inner {
     /// Pending "are you sure?" for deleting a preset, by preset id.
     delete_warnings: RefCell<HashMap<PresetId, String>>,
     running: RefCell<Vec<RunningWindow>>,
+    /// A hotkey field is listening.
+    capturing: Cell<bool>,
 
     presets: Rc<VecModel<PresetRow>>,
     preset_names: Rc<VecModel<SharedString>>,
@@ -231,6 +242,12 @@ impl Inner {
         b.set_notifications(g.notifications);
         b.set_restore_on_exit(g.restore_on_exit);
         b.set_welcomed(g.welcomed);
+        b.set_auto_check_updates(g.check_updates);
+        let first = s.presets.first().map(|p| rows::preset_hotkeys(&s, p.id)).unwrap_or_default();
+        b.set_toggle_hotkey(first.split(", ").next().unwrap_or_default().into());
+        let suggestion = s.suggestion();
+        b.set_suggestion_exe(suggestion.map(|u| u.exe.as_str()).unwrap_or_default().into());
+        b.set_suggestion_count(suggestion.map_or(0, |u| u.count as i32));
         let v = &s.behavior;
         b.set_watch(v.watch);
         b.set_interval_ms(v.interval_ms as i32);
@@ -251,8 +268,22 @@ impl Inner {
         self.refresh(window);
     }
 
+    fn set_capturing(&self, on: bool) {
+        if self.capturing.replace(on) != on {
+            self.host.capture_changed(on);
+        }
+    }
+
     fn preset_id_at(&self, i: i32) -> Option<PresetId> {
         self.settings.borrow().presets.get(index(i)?).map(|p| p.id)
+    }
+}
+
+/// Closing the window mid-capture doesn't take the focus away first, so the
+/// global hotkeys must be handed back here or they'd stay off.
+impl Drop for SettingsUi {
+    fn drop(&mut self) {
+        self.inner.set_capturing(false);
     }
 }
 
@@ -267,6 +298,7 @@ impl SettingsUi {
             capture_problems: RefCell::default(),
             delete_warnings: RefCell::default(),
             running: RefCell::default(),
+            capturing: Cell::default(),
             presets: Rc::new(VecModel::default()),
             preset_names: Rc::new(VecModel::default()),
             bindings: Rc::new(VecModel::default()),
@@ -331,12 +363,23 @@ impl SettingsUi {
         self.window.global::<Bridge>().set_startup_status(text.into());
     }
 
+    pub fn set_startup_needs_repair(&self, broken: bool) {
+        self.window.global::<Bridge>().set_startup_needs_repair(broken);
+    }
+
+    pub fn set_update_status(&self, text: &str, available: bool) {
+        let b = self.window.global::<Bridge>();
+        b.set_update_status(text.into());
+        b.set_update_available(available);
+    }
+
     pub fn set_status(&self, text: &str) {
         self.window.global::<Bridge>().set_status(text.into());
     }
 
     pub fn show_page(&self, page: Page) {
         self.window.set_page(page as i32);
+        self.inner.set_capturing(false);
     }
 
     /// Store a captured spot into a preset (it becomes a "Saved spot" preset).
@@ -376,8 +419,13 @@ impl SettingsUi {
                 g.run_as_admin = b.get_run_as_admin();
                 g.notifications = b.get_notifications();
                 g.restore_on_exit = b.get_restore_on_exit();
+                g.check_updates = b.get_auto_check_updates();
                 *g != before
             });
+        });
+        on!(on_page_changed, |ui, inner| {
+            let _ = &ui;
+            inner.set_capturing(false);
         });
         on!(on_dismiss_welcome, |ui, inner| {
             inner.edit(&ui, |s| !std::mem::replace(&mut s.general.welcomed, true));
@@ -575,7 +623,10 @@ impl SettingsUi {
                                     shift: bool,
                                     meta: bool| {
             let Some(i) = index(i) else { return };
-            let hotkey = crate::keys::from_capture(&text, ctrl, alt, shift, meta);
+            let hotkey = match inner.host.numpad_key() {
+                Some(key) => Some(borderless_core::settings::Hotkey::new(ctrl, alt, shift, meta, key)),
+                None => crate::keys::from_capture(&text, ctrl, alt, shift, meta),
+            };
             match hotkey {
                 Some(h) if h.is_valid() => {
                     // Capture errors are transient: any successful capture clears them.
@@ -627,10 +678,16 @@ impl SettingsUi {
         });
         on!(on_capture_changed, |ui, inner, on: bool| {
             let _ = &ui;
-            inner.host.capture_changed(on);
+            inner.set_capturing(on);
         });
 
         // ---- Apps
+        on!(on_accept_suggestion, |ui, inner, exe: SharedString| {
+            inner.edit(&ui, |s| s.accept_suggestion(&exe));
+        });
+        on!(on_decline_suggestion, |ui, inner, exe: SharedString| {
+            inner.edit(&ui, |s| s.decline_suggestion(&exe));
+        });
         on!(on_refresh_windows, |ui, inner| {
             *inner.running.borrow_mut() = inner.host.running_windows();
             inner.refresh(&ui);
@@ -720,6 +777,12 @@ impl SettingsUi {
         // ---- Requests for the app
         let host = self.inner.host.clone();
         b.on_restart_as_admin(move || host.request(Request::RestartAsAdmin));
+        let host = self.inner.host.clone();
+        b.on_repair_startup(move || host.request(Request::RepairStartup));
+        let host = self.inner.host.clone();
+        b.on_check_updates(move || host.request(Request::CheckUpdates));
+        let host = self.inner.host.clone();
+        b.on_open_release_page(move || host.request(Request::OpenReleasePage));
         let host = self.inner.host.clone();
         b.on_open_settings_folder(move || host.request(Request::OpenSettingsFolder));
         let host = self.inner.host.clone();
