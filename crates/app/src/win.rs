@@ -4,7 +4,8 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0};
+use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::{
@@ -108,8 +109,8 @@ pub fn open_url(url: &str) {
     }
 }
 
-/// Bring one of our own windows to the front.
-pub fn focus_own_window(title: &str) {
+/// One of our own top-level windows, by title.
+fn own_window(title: &str) -> Option<HWND> {
     let title = HSTRING::from(title);
     let own = std::process::id();
     let mut after = None;
@@ -118,12 +119,35 @@ pub fn focus_own_window(title: &str) {
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             if pid == own {
-                let _ = SetForegroundWindow(h);
-                return;
+                return Some(h);
             }
             after = Some(h);
         }
     }
+    None
+}
+
+/// Bring one of our own windows to the front.
+pub fn focus_own_window(title: &str) {
+    if let Some(h) = own_window(title) {
+        let _ = unsafe { SetForegroundWindow(h) };
+    }
+}
+
+/// Put Windows 11's Mica material behind one of our windows. False where
+/// it isn't supported (Windows 10 and the first Windows 11 release).
+pub fn enable_mica(title: &str) -> bool {
+    let Some(h) = own_window(title) else { return false };
+    let kind = DWMSBT_MAINWINDOW;
+    unsafe {
+        DwmSetWindowAttribute(
+            h,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &kind as *const _ as *const c_void,
+            size_of_val(&kind) as u32,
+        )
+    }
+    .is_ok()
 }
 
 /// The numpad key held right now, if any.

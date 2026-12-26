@@ -332,9 +332,22 @@ impl App {
             });
             slint::CloseRequestResponse::HideWindow
         });
+        if std::env::var_os("BORDERLESS_LIGHT").is_some() {
+            ui.window().invoke_force_light(); // for checking and screenshots
+        }
         let _ = ui.window().show();
         *self.settings_ui.borrow_mut() = Some(ui);
-        win::focus_own_window(SETTINGS_TITLE);
+        // The native window only exists once the event loop has turned.
+        slint::Timer::single_shot(Duration::from_millis(50), || {
+            with_app(|app| {
+                if let Some(ui) = app.settings_ui.borrow().as_ref()
+                    && std::env::var_os("BORDERLESS_LIGHT").is_none()
+                {
+                    ui.window().set_mica(win::enable_mica(SETTINGS_TITLE));
+                }
+                win::focus_own_window(SETTINGS_TITLE);
+            })
+        });
         self.check_startup_task();
     }
 

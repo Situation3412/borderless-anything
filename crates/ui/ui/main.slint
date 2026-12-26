@@ -72,7 +72,12 @@ export component SettingsWindow inherits Window {
     preferred-height: 720px;
     min-width: 760px;
     min-height: 480px;
-    background: Palette.background;
+    // Windows 11 draws its Mica material behind the window.
+    in property <bool> mica;
+    background: root.mica ? transparent : Palette.background;
+    public function force-light() {
+        Palette.color-scheme = ColorScheme.light;
+    }
 
     HorizontalLayout {
         VerticalLayout {
