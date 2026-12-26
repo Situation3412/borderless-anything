@@ -12,7 +12,7 @@ use windows::Win32::Networking::WinHttp::{
 };
 use windows::core::{PCWSTR, w};
 
-pub const RELEASES_PAGE: &str = "https://github.com/Situation3412/borderless/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/Situation3412/borderless-anything/releases/latest";
 
 /// Closes a WinHTTP handle when dropped (like SafeHandle in C#).
 struct Handle(*mut c_void);
@@ -45,7 +45,7 @@ fn fetch() -> Result<(u32, String), String> {
         let request = Handle::new(WinHttpOpenRequest(
             host.0,
             w!("GET"),
-            w!("/repos/Situation3412/borderless/releases/latest"),
+            w!("/repos/Situation3412/borderless-anything/releases/latest"),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),

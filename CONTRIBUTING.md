@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a problem
 
-[Open an issue](https://github.com/Situation3412/borderless/issues) with:
+[Open an issue](https://github.com/Situation3412/borderless-anything/issues) with:
 - the game or program, and what you expected to happen;
 - your Windows version and the Borderless version (on the About page);
 - a recording from *About → Troubleshoot*, if a window misbehaves.

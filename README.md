@@ -1,6 +1,6 @@
-# Borderless: borderless fullscreen and windowed gaming on Windows
+# Borderless Anything: borderless fullscreen and windowed gaming on Windows
 
-Borderless is a free, open-source Windows app that puts games in **borderless fullscreen** or a **borderless window**, on a hotkey or automatically when they start. Alt-tab stays instant, and there's no title bar in the way.
+Borderless Anything (just "Borderless" once installed) is a free, open-source Windows app that puts games in **borderless fullscreen** or a **borderless window**, on a hotkey or automatically when they start. Alt-tab stays instant, and there's no title bar in the way.
 
 ![Borderless settings: a centered 16:9 preset for an ultrawide monitor](docs/images/presets.png)
 
@@ -18,7 +18,7 @@ It works from the outside with ordinary Windows calls. It doesn't inject anythin
 
 Borderless needs 64-bit Windows 10 or 11.
 
-1. Get the latest version from the [Releases page](https://github.com/Situation3412/borderless/releases/latest):
+1. Get the latest version from the [Releases page](https://github.com/Situation3412/borderless-anything/releases/latest):
    - `borderless-x.y.z-setup.exe` installs it for your account, with a Start menu entry and an uninstaller.
    - `borderless-x.y.z-windows-x64.zip` is portable: unzip it anywhere and run `borderless.exe`.
 2. **Windows may say it "protected your PC".** The app isn't code-signed, so SmartScreen doesn't recognize it. Choose **More info**, then **Run anyway**.
@@ -56,7 +56,7 @@ Borderless lives in the notification area. **Left-click** the icon for Settings,
 
 **"Won't stay borderless."** Some games put their title bar back every time, including Guild Wars 2 and Diablo IV. Borderless notices, restores the window and stops trying. This can't be fixed from outside the game.
 
-**Something else?** *About → Troubleshoot* records what a game does to its window. Please attach that file when you [open an issue](https://github.com/Situation3412/borderless/issues). It contains the game's window titles, so check it first.
+**Something else?** *About → Troubleshoot* records what a game does to its window. Please attach that file when you [open an issue](https://github.com/Situation3412/borderless-anything/issues). It contains the game's window titles, so check it first.
 
 ## Questions
 

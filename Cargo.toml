@@ -8,7 +8,7 @@ default-members = ["crates/core", "crates/ui"]
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/Situation3412/borderless"
+repository = "https://github.com/Situation3412/borderless-anything"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
