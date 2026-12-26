@@ -52,6 +52,7 @@ fn remove_run_key(name: &str) -> Result<(), String> {
 
 /// Call Task Scheduler's API with its root folder. Like a C# `using` block:
 /// COM is set up before and cleaned up after.
+/// Don't return COM objects from `f`: releasing one after the cleanup crashes.
 fn with_tasks<T>(f: impl FnOnce(&ITaskFolder) -> windows::core::Result<T>) -> windows::core::Result<T> {
     unsafe {
         // Fails harmlessly if this thread already uses COM another way.
@@ -77,7 +78,7 @@ fn task_definition(name: &str) -> Option<String> {
 fn register_task(name: &str, xml: &str) -> windows::core::Result<()> {
     let none = VARIANT::default();
     with_tasks(|folder| unsafe {
-        folder.RegisterTask(
+        let task = folder.RegisterTask(
             &BSTR::from(name),
             &BSTR::from(xml),
             TASK_CREATE_OR_UPDATE.0,
@@ -85,9 +86,10 @@ fn register_task(name: &str, xml: &str) -> windows::core::Result<()> {
             &none,
             TASK_LOGON_INTERACTIVE_TOKEN,
             &none,
-        )
+        )?;
+        drop(task);
+        Ok(())
     })
-    .map(|_| ())
 }
 
 /// Whether this exe may be started as administrator at sign-in.
@@ -172,15 +174,19 @@ mod tests {
         assert_eq!(task_definition(&name), None);
     }
 
-    /// Needs administrator rights, which CI has. The task lives for a moment.
+    /// The task lives for a moment. Without administrator rights (CI has
+    /// them) it's a tamer one: not elevated, and never started by itself.
     #[test]
     fn a_task_can_be_registered_read_and_deleted() {
-        if !win::is_elevated() {
-            return;
-        }
         let name = format!("Borderless-test-{}", std::process::id());
         let exe = r"C:\Program Files\Borderless & Co\borderless.exe";
-        let registered = register_task(&name, &startup::task_xml(exe, &win::user_name()));
+        let mut xml = startup::task_xml(exe, &win::user_name());
+        if !win::is_elevated() {
+            xml = xml.replace("HighestAvailable", "LeastPrivilege");
+            let (start, rest) = xml.split_once("<Triggers>").unwrap();
+            xml = format!("{start}{}", rest.split_once("</Triggers>").unwrap().1);
+        }
+        let registered = register_task(&name, &xml);
         let definition = task_definition(&name);
         let deleted = delete_task(&name);
         registered.unwrap();
