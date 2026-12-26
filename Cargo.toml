@@ -5,8 +5,10 @@ members = ["crates/core", "crates/ui", "crates/app"]
 default-members = ["crates/core", "crates/ui"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/Situation3412/borderless"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

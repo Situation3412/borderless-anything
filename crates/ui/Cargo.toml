@@ -2,6 +2,9 @@
 name = "borderless-ui"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
 
 # The settings window and tray menu (Slint), plus the logic that turns
 # settings into what the UI shows and UI edits back into settings. It builds

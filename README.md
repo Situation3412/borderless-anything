@@ -1,46 +1,65 @@
 # Borderless
 
-A Windows tray app that makes game windows borderless. It can:
-- remove the title bar and frame while keeping the window's footprint;
-- force borderless fullscreen;
-- center a game at a fixed size or aspect ratio, with the rest of the screen blacked out;
-- lock the cursor to the game;
-- keep a window on top;
-- move a window to the next monitor;
-- apply per-game profiles automatically when a game starts.
+A small Windows tray app that makes game windows borderless, on a hotkey or automatically.
 
-Every behaviour can be bound to its own hotkey.
+![The Presets page](docs/images/presets.png)
 
-It's written in Rust with [Slint](https://slint.dev) (Fluent style) and cross-compiled from WSL/Linux to Windows with [cargo-xwin](https://github.com/rust-cross/cargo-xwin). The release build idles at about 6 MB of private memory with Settings closed. See [docs/PLAN.md](docs/PLAN.md) for the design, storyboard and architecture. `docs/RemoveTitleBar.ahk` is the AutoHotkey script it replaces.
+- **Remove the title bar and frame** while the window keeps its exact outline. Handy with FancyZones and other tiling tools.
+- **Borderless fullscreen** for games that only offer windowed mode.
+- **Centered at any size or aspect ratio**, with the rest of the screen blacked out. Made for ultrawides.
+- **Lock the cursor** to the game, keep a window **on top**, or move it to the **next monitor**.
+- **App profiles** apply all of this when a game starts.
+- Everything is undone when you press the hotkey again or quit.
 
-## Using it
+It works from the outside with ordinary Windows calls. It doesn't inject anything into games.
 
-Run `borderless.exe`. It lives in the notification area:
-- **Left-click** the tray icon to open Settings.
-- **Right-click** it for the list of borderless windows (click one to restore it), Restore all, Pause and Exit.
+## Install
 
-Default hotkeys (all editable on the Hotkeys page):
+Borderless needs 64-bit Windows 10 or 11.
+
+1. Get the latest version from the [Releases page](https://github.com/Situation3412/borderless/releases/latest):
+   - `borderless-x.y.z-setup.exe` installs it for your account, with a Start menu entry and an uninstaller.
+   - `borderless-x.y.z-windows-x64.zip` is portable: unzip it anywhere and run `borderless.exe`.
+2. **Windows may say it "protected your PC".** The app isn't code-signed, so SmartScreen doesn't recognize it. Choose **More info**, then **Run anyway**.
+
+To check your download first, compare its hash with `SHA256SUMS.txt` on the release page:
+
+```powershell
+Get-FileHash .\borderless-x.y.z-setup.exe
+```
+
+## Use
+
+Set your game to **windowed** mode, click into it, and press a hotkey:
 
 | Hotkey | Action |
 |---|---|
-| Ctrl+Alt+F | Borderless, keeping the window's outline (press again to restore) |
+| Ctrl+Alt+F | Borderless, keeping the window's outline |
 | Ctrl+Alt+Shift+F | Borderless fullscreen |
 | Ctrl+Alt+R | Restore all borderless windows |
 
-The **Centered 16:9** preset (with black-out and cursor lock) has no hotkey by default. You can also bind these actions:
-- toggle always on top;
-- move to the next monitor;
-- toggle cursor lock;
-- save the active window as an app profile;
-- pause.
+Press the same hotkey again to put the window back.
 
-**Forced fullscreen and centered sizes** work from a game's *windowed* mode. Exclusive fullscreen can't be changed from outside the game.
+Borderless lives in the notification area. **Left-click** the icon for Settings, or **right-click** it to restore windows, pause or exit. In Settings you can change the hotkeys, make your own presets, and add app profiles.
 
-**Games that won't stay borderless:** some games put their title bar back every time it's removed (Guild Wars 2 and Diablo IV, for example). Borderless notices, puts the window back to normal and tells you. An app profile for that game stops applying automatically.
+![An app profile](docs/images/apps.png)
 
-### Command line
+## Troubleshooting
 
-A second launch passes its command to the running instance, which is handy for shortcuts, scripts or a Stream Deck:
+**Nothing happens when I press the hotkey.** A notification says why. The usual reasons:
+- The game is in exclusive fullscreen. Switch it to windowed mode.
+- The window is maximized. Un-maximize it, or turn off *Behavior → Ignore maximized windows*.
+- Another app uses the same hotkey. Pick a different one on the Hotkeys page.
+
+**"Couldn't change this game."** The game probably runs as administrator. Turn on *General → Run as administrator*.
+
+**"Won't stay borderless."** Some games put their title bar back every time, including Guild Wars 2 and Diablo IV. Borderless notices, restores the window and stops trying. This can't be fixed from outside the game.
+
+**Something else?** *About → Troubleshoot* records what a game does to its window. Please attach that file when you [open an issue](https://github.com/Situation3412/borderless/issues). It contains the game's window titles, so check it first.
+
+## Command line
+
+A second launch passes its command to the running one, which suits shortcuts, scripts and Stream Decks:
 
 ```
 borderless.exe --settings
@@ -48,61 +67,24 @@ borderless.exe --quit
 borderless.exe --action <action> [--window <handle>]
 ```
 
-`<action>` is one of:
-- `preset:<name or id>`
-- `restore-all`
-- `topmost`
-- `next-monitor`
-- `cursor-lock`
-- `save-profile`
-- `pause`
+Actions are `preset:<name or id>`, `restore-all`, `topmost`, `next-monitor`, `cursor-lock`, `save-profile` and `pause`. Without `--window`, they apply to the window in front.
 
-Without `--window`, the action applies to the window in front. Errors go to the terminal when there is one, otherwise to a message box.
+## Privacy and files
 
-### Files
+Borderless collects nothing. It only goes online to ask GitHub for the latest version, when you press *Check now* or turn on automatic checks.
 
-- `%APPDATA%\Borderless\settings.json`: presets, hotkeys, app profiles and options.
-- `%LOCALAPPDATA%\Borderless\state.json`: windows that are currently borderless, so a restart or crash never strands them.
-- `%LOCALAPPDATA%\Borderless\logs\`: daily logs, plus recordings made from *About → Troubleshoot*.
+| Path | Contents |
+|---|---|
+| `%APPDATA%\Borderless\settings.json` | Your presets, hotkeys, profiles and options |
+| `%LOCALAPPDATA%\Borderless\state.json` | Windows that are borderless right now, so a crash can't strand them |
+| `%LOCALAPPDATA%\Borderless\logs` | The last 14 daily logs, plus your recordings |
 
-**Starting with Windows:** normally this uses the `HKCU\…\Run` registry key. With **Run as administrator** turned on, it uses a Task Scheduler logon task instead. That's created once, with one permission prompt, so there's no prompt at every sign-in.
+Uninstalling leaves these behind. Delete the two `Borderless` folders to remove everything.
 
-## Layout
+## Contributing
 
-```
-crates/core   Engine, settings, geometry, profiles, CLI/IPC commands, startup plan.
-              Win32 sits behind a WindowApi trait, with an in-memory fake for tests.
-crates/ui     Slint settings window and tray menu, plus the controller that maps
-              settings to the UI and back. Built and tested headlessly on Linux.
-crates/app    The Windows exe: engine thread (message loop + WinEvent hooks), hotkeys,
-              tray, IPC, toasts, startup entries, elevation, icon/manifest.
-```
+Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers building and testing, and [docs/DESIGN.md](docs/DESIGN.md) explains how it works.
 
-## Building and testing (from WSL/Linux)
+## License
 
-One-time setup:
-1. Install `rustup`, then run `rustup target add x86_64-pc-windows-msvc`.
-2. Install `clang`, `lld`, `llvm`, `libfontconfig-dev` and `pkg-config` from your package manager.
-3. Run `cargo install --locked cargo-xwin cargo-mutants`.
-
-```sh
-cargo test                                # core + UI on Linux (unit + headless UI tests)
-scripts/win.sh test --workspace           # everything on real Windows, incl. integration + e2e
-scripts/win.sh build --release            # target/x86_64-pc-windows-msvc/release/borderless.exe
-
-# Mutation testing (keep its temp builds off the /tmp RAM disk)
-TMPDIR=~/.cache/mutants-tmp cargo mutants -p borderless-core --exclude 'crates/core/src/platform/**'
-TMPDIR=~/.cache/mutants-tmp cargo mutants -p borderless-ui -j 3 -f crates/ui/src/rows.rs -f crates/ui/src/keys.rs -f crates/ui/src/messages.rs
-```
-
-`scripts/win.sh` wraps `cargo xwin` for the Windows target. It accepts the Microsoft CRT/SDK license (`XWIN_ACCEPT_LICENSE=1`) and runs test binaries directly on Windows through WSL interop instead of Wine.
-
-What's tested:
-
-- **Unit tests** run the core logic and UI mappings against a fake window API. The fake simulates multiple monitors, games that fight back, elevated windows, failed moves, vanishing windows and missing DWM.
-- **Headless UI tests** drive the real settings window through Slint's testing backend: accessible labels, clicks, typing, and real key events for hotkey capture.
-- **Win32 integration tests** run against real windows. They check styles, outlines, fullscreen, topmost, the curtain's z-order and cursor clipping.
-- **End-to-end tests** launch an isolated `borderless.exe` and drive it through its command line. They cover actions, presets, restore on exit, crash recovery and profile auto-apply, and use their own data folder and instance name, with hotkeys, notifications and dialogs off.
-- **Mutation testing** uses cargo-mutants. In core, every viable mutant is caught (326/326), and so is every mutant in the UI mapping modules.
-
-The settings UI uses Slint under its royalty-free desktop license; the About page shows the required attribution.
+[MIT](LICENSE). The interface is made with [Slint](https://slint.dev), used under its royalty-free license. Each download includes the licenses of the other libraries.

@@ -48,3 +48,15 @@ pub fn instance_name() -> String {
 pub fn startup_name(instance: &str) -> String {
     if instance == "default" { "Borderless".into() } else { format!("Borderless-{instance}") }
 }
+
+#[cfg(test)]
+mod tests {
+    /// The exe's version info is a separate file that's easy to forget.
+    #[test]
+    fn resource_file_has_the_current_version() {
+        let rc = include_str!("../res/borderless.rc");
+        let v = env!("CARGO_PKG_VERSION");
+        assert_eq!(rc.matches(&format!("\"{v}\"")).count(), 2);
+        assert_eq!(rc.matches(&format!("{},0", v.replace('.', ","))).count(), 2);
+    }
+}

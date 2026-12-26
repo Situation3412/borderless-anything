@@ -659,6 +659,7 @@ fn profiles_are_skipped_when_they_should_be() {
         let mut e = engine_with(FakeApi::new(), s);
         let w = e.api().add(game());
         e.window_shown(w, 0);
+        assert!(e.pending.is_empty());
         e.tick(0);
         assert!(!e.is_borderless(w));
     }
@@ -950,6 +951,15 @@ fn a_manual_toggle_before_the_profile_is_due_wins() {
     toggle(&mut e, w, BORDERLESS);
     e.tick(2000);
     assert_eq!(e.session(w).unwrap().preset.id, BORDERLESS);
+    assert!(e.pending.is_empty(), "nothing left to retry");
+
+    // Even if it was restored again before the profile was due.
+    let w = e.api().add(game());
+    e.window_shown(w, 3000);
+    toggle(&mut e, w, BORDERLESS);
+    toggle(&mut e, w, BORDERLESS);
+    e.tick(5000);
+    assert!(!e.is_borderless(w));
 }
 
 #[test]
@@ -1077,6 +1087,7 @@ fn a_restored_window_stays_restored_when_the_game_shows_it_again() {
     e.restore(w);
     assert_eq!(e.dismissed.len(), 1, "closed windows are forgotten");
     e.window_shown(w, 1000);
+    assert!(e.pending.is_empty());
     e.tick(1000);
     assert!(!e.is_borderless(w));
 
@@ -1149,6 +1160,11 @@ fn unready_windows_are_retried_for_a_while() {
         assert_eq!(e.next_wakeup(15_999), Some(16_499), "still trying");
         e.tick(16_499);
         assert_eq!(e.next_wakeup(16_499), None, "gave up after 15 s");
+
+        e.window_shown(w, 20_000);
+        e.tick(21_000);
+        e.tick(36_000);
+        assert_eq!(e.next_wakeup(36_000), None, "exactly 15 s is enough");
     }
 }
 

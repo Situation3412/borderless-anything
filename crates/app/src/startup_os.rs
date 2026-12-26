@@ -128,6 +128,16 @@ pub fn create_task(name: &str, user: &str) -> Result<(), String> {
 /// Delete the logon task. Must run elevated.
 pub fn delete_task(name: &str) -> Result<(), String> {
     if !task_present(name) || schtasks(&["/Delete", "/TN", name, "/F"]) {
+        // Tidy up our copy, unless it's the exe that's running now.
+        let copy = task_exe();
+        if !copy.eq_ignore_ascii_case(&win::exe_path()) {
+            let copy = Path::new(&copy);
+            let _ = std::fs::remove_file(copy);
+            let _ = std::fs::remove_file(copy.with_extension("old"));
+            if let Some(dir) = copy.parent() {
+                let _ = std::fs::remove_dir(dir); // only if it's empty now
+            }
+        }
         Ok(())
     } else {
         Err("couldn't remove the startup task".into())

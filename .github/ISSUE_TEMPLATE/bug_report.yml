@@ -1,0 +1,22 @@
+name: Bug report
+description: Something doesn't work
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Game or program
+  - type: input
+    attributes:
+      label: Borderless and Windows versions
+      placeholder: Borderless 0.2.0, Windows 11 24H2
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Recording or log
+      description: From About → Troubleshoot. It contains window titles, so check it before attaching.

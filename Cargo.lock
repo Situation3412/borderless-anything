@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "borderless"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "borderless-core",
@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "borderless-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "borderless-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "borderless-core",
  "i-slint-backend-testing",
