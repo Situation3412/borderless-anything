@@ -1,22 +1,58 @@
 name: Bug report
-description: Something doesn't work
-labels: [bug]
+description: Something doesn't work, or a game won't go borderless
+labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. Two things to try first:
+        - Set the game to **windowed** mode. Exclusive fullscreen can't be changed from outside the game.
+        - If the game runs as administrator, turn on **General → Run as administrator** in Borderless.
   - type: textarea
+    id: what-happened
     attributes:
       label: What happened, and what did you expect?
-    validations:
-      required: true
-  - type: input
-    attributes:
-      label: Game or program
-  - type: input
-    attributes:
-      label: Borderless and Windows versions
-      placeholder: Borderless 0.2.0, Windows 11 24H2
+      placeholder: I pressed Ctrl+Alt+F in the game, and the title bar came back after a second.
     validations:
       required: true
   - type: textarea
+    id: steps
     attributes:
-      label: Recording or log
-      description: From About → Troubleshoot. It contains window titles, so check it before attaching.
+      label: How can we make it happen?
+      placeholder: |
+        1. Start the game in windowed mode
+        2. Press ...
+  - type: input
+    id: game
+    attributes:
+      label: Game or program
+      description: Include the store or launcher if it's a game.
+      placeholder: Hades II (Steam)
+  - type: input
+    id: version
+    attributes:
+      label: Borderless version
+      description: It's on the About page.
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      options:
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+  - type: input
+    id: monitors
+    attributes:
+      label: Monitors
+      description: Resolution and scaling, if the problem is about size or position.
+      placeholder: 5120x1440 at 100%, plus 1920x1080 at 125%
+  - type: textarea
+    id: recording
+    attributes:
+      label: Recording, log or screenshot
+      description: Make a recording under About → Troubleshoot, then drag the file here. It contains window titles, so check it before attaching. Issues are public.
